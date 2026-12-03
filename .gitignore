@@ -1,0 +1,12 @@
+.venv/
+.uv-cache/
+.python/
+.npm-cache/
+__pycache__/
+.pytest_cache/
+.env
+node_modules/
+dist/
+projects/
+assets/fonts/
+docs/*.log

@@ -1,0 +1,27 @@
+name: M0 smoke tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '18.20.8'
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.11.29'
+      - run: python -m studio setup
+      - run: python -m studio doctor
+      - run: python -m studio test
