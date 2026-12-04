@@ -4,10 +4,13 @@ from contextlib import closing
 from http.client import HTTPConnection, HTTPException
 import json
 import os
-import platform
 from pathlib import Path
+import platform
 import shutil
 import subprocess
+from urllib.parse import urlparse
+
+from backend.config import load_settings
 
 
 def media_executable(name: str) -> str | None:
@@ -41,17 +44,37 @@ def ffmpeg_install_hint() -> str:
     return "brew install ffmpeg"
 
 
-def voicevox_version() -> str | None:
+def _probe_http_version(base_url: str) -> str | None:
+    parsed = urlparse(base_url)
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    prefix = parsed.path.rstrip("/")
     try:
-        with closing(HTTPConnection("127.0.0.1", 50021, timeout=0.75)) as connection:
-            connection.request("GET", "/version")
+        with closing(HTTPConnection(host, port, timeout=0.75)) as connection:
+            connection.request("GET", f"{prefix}/version")
             with connection.getresponse() as response:
                 if response.status != 200:
                     return None
-                version = json.loads(response.read(128))
+                version = json.loads(response.read(256))
                 return version if isinstance(version, str) and version else None
     except (OSError, HTTPException, ValueError):
         return None
+
+
+def voicevox_version() -> str | None:
+    try:
+        url = load_settings().voicevox_url
+    except Exception:
+        url = "http://127.0.0.1:50021"
+    return _probe_http_version(url)
+
+
+def aivisspeech_version() -> str | None:
+    try:
+        url = load_settings().aivis_url
+    except Exception:
+        url = "http://127.0.0.1:10101"
+    return _probe_http_version(url)
 
 
 def chromium_available() -> bool:

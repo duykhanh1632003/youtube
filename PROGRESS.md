@@ -101,3 +101,20 @@ Chromium dùng font Nhật của hệ điều hành vì không tìm thấy Noto 
 - Frame duyệt: `docs/m1-frames/t1.png`, `t15.png`, `t29.png` (960px). Palette, chữ Nhật, nhân vật hiển thị đúng.
 - **Gate M1: PASS** (MP4 thật + ffprobe + T10 hash pixel + preview/seek).
 - Còn lại: Noto Sans JP chưa cài (đang dùng font Nhật hệ thống); cảnh 1 "đêm" nền phòng còn sáng — nên tối hơn ở bước asset; chưa chạy trên Windows.
+
+## Nâng cấp Hybrid AI Studio + Gemini + TTS + Render Cache (04/12/2026)
+
+- **Kiến trúc & Dữ liệu**:
+  - `backend/config.py`, `backend/db.py`, `backend/pipeline_schemas.py`: SQLite WAL (`projects`, `assets`, `jobs`, `ai_cache`, `ai_usage`), hỗ trợ đa chủ đề/kênh, cấu hình `GEMINI_API_KEY` bảo mật (mask trên UI, không lộ trong API response).
+  - `backend/providers/gemini.py`: Tích hợp Google Gemini REST (`gemini-2.5-flash` / `gemini-2.5-pro` / `gemini-2.0-flash`), JSON structured output + SHA-256 cache + daily cap guardrail + xử lý 401/429 + 1-lần tự sửa lỗi schema.
+  - `backend/prompts.py`, `backend/japanese.py`: Prompt Workbench (Copy/Paste 0đ ở mọi bước), từ điển phát âm Reading Dictionary, ngắt dòng phụ đề tiếng Nhật tránh lỗi *kinsoku*, xuất SRT UTF-8, kiểm tra văn phong `です・ます` cục bộ.
+  - `backend/services/tts_service.py`: Hỗ trợ `VOICEVOX` (`50021`), `AivisSpeech` (`10101`), và upload file thu âm thủ công `.wav`/`.mp3`/`.m4a`; tự căn `duration_frames`, đồng bộ `subtitle_lines` và trích biên độ sóng âm 30fps (`audio_envelope`) cho lip-sync.
+  - `renderer/*`, `frontend/render.mjs`: Hybrid Canvas 2D hỗ trợ cả Stickman 2D + Tachie 2D (`tachie_v1` PNG sprite) + ảnh nền AI (`background_asset_id`) + biểu đồ động (`chart_data`) + Telop TV Nhật + khung hình dọc `9:16` Shorts + Thumbnail `1280×720`; cải thiện `bedroom_night` tối dịu hơn.
+  - `backend/services/render_service.py`: Render cache theo từng cảnh (chỉ render lại cảnh thay đổi), mix voice + BGM auto-ducking + SFX chuẩn `-14 LUFS`, xuất đủ bộ Publish Kit (`video.mp4`, `subtitles.ja.srt`, `thumbnail.png`, `chapters.txt`, `script.ja.txt`, `description.ja.txt`, `credits.txt`).
+  - `frontend/src/*`: Đầy đủ màn Projects, Tạo dự án mới (kèm nút Tạo dự án mẫu), Workspace 7 bước, Prompt Workbench song song Gemini/Thủ công, Script Editor song ngữ JP|VI có nghe thử từng câu, Storyboard Editor trực quan, Thumbnail Studio, Thư viện tài nguyên, Hàng đợi render, Cài đặt Gemini & TTS.
+
+- **Kết quả kiểm tra sau chỉnh sửa cuối**:
+  - `.venv/bin/python -m pytest -v`: **23/23 passed** (bao gồm `test_health`, `test_scene_schema`, `test_japanese_and_prompts`, `test_gemini_provider` mock HTTP, `test_api_workflow`, và `test_real_hybrid_render_with_audio_cache_and_thumbnail` render thật bằng Chromium + FFmpeg + ffprobe xác nhận luồng H.264 & AAC + scene cache hit).
+  - `npm --prefix frontend test`: **3 files, 6/6 passed** (`renderer.test.ts`, `Preview.test.tsx`, `App.test.tsx`).
+  - `npm --prefix frontend run build`: `tsc --noEmit && vite build` đạt (287.39 kB JS).
+  - `node frontend/render.mjs test fixtures/demo_m1.json`: T10 pixel determinism đạt ở khung 95, 449, 824.

@@ -11,6 +11,9 @@ export default defineConfig({
     fs: {
       allow: ['.', '../renderer', '../fixtures'].map(directory => fileURLToPath(new URL(directory, import.meta.url))),
     },
-    proxy: { '/health': 'http://127.0.0.1:8765' },
+    proxy: {
+      '/health': 'http://127.0.0.1:8765',
+      '/api': 'http://127.0.0.1:8765',
+    },
   },
 })
