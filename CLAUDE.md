@@ -220,3 +220,25 @@ Giá/quota/license có thể thay đổi. Các nguồn pricing, VOICEVOX, Claude
 ## 12. Lệnh khởi động cho Claude Code
 
 Đọc file này, audit repository và máy, ghi PROGRESS.md. Triển khai M0 và chạy smoke tests. Báo kết quả có bằng chứng, vấn đề chưa giải quyết và lệnh chạy tool. Không yêu cầu API key ở M0. Sau khi M0 đạt, đề xuất M1; không mở rộng scope hoặc dùng dịch vụ trả phí. Khi người dùng yêu cầu tiếp tục, đọc PROGRESS.md, chạy regression và triển khai milestone tiếp theo theo gate.
+
+## 13. Định hướng kênh: ココロの研究室 (Phòng nghiên cứu tâm trí)
+
+| Tiêu chí | Định hướng |
+|---|---|
+| Chủ đề | Tâm lý học hành vi + tâm lý công sở, kể chuyện hoạt hình có dẫn chứng nghiên cứu (không đọc danh sách kiến thức) |
+| Thị trường / khán giả | Nhật Bản, 20–45 tuổi, nhân viên văn phòng |
+| Nhân vật | Stickman: nhân vật chính + nhân vật phụ (sếp, đồng nghiệp) |
+| Palette | Trắng `#FFFFFF`, đen `#111111`, vàng nhấn `#F5C518`; xám phụ `#9A9A9A`. Vàng chỉ dùng để nhấn ý chính |
+| Giọng | VOICEVOX, kiểm tra điều khoản thương mại từng giọng |
+| Thời lượng / tần suất | 8–12 phút; bắt đầu 1–2 video/tuần, tăng lên 3 sau khi benchmark M5 và pipeline ổn định |
+| Chi phí API | 0 (OFFLINE import mặc định) |
+
+**Cấu trúc tập (template storyboard):** (1) tình huống công sở quen thuộc 15–25s → (2) câu hỏi "vì sao?" → (3) thí nghiệm/nghiên cứu minh họa → (4) cơ chế tâm lý → (5) áp dụng thực tế 2–3 ví dụ → (6) tóm tắt 3 ý + câu kết. Template là gợi ý, không ép mọi tập giống hệt.
+
+**Nguồn và độ tin cậy:** ưu tiên bài báo gốc có DOI, J-STAGE, giáo trình, 厚生労働省 (stress/sức khỏe tâm thần nơi làm việc). Mỗi claim ghi `evidence_level` (meta-analysis / RCT / nghiên cứu đơn lẻ / quan sát / ý kiến) và `replication_note`. Hiệu ứng có tranh cãi tái lập (ego depletion, power pose, priming hành vi…) phải nói rõ là còn tranh cãi hoặc không dùng. Prompt REVIEW bổ sung kiểm tra này. Không bịa số liệu, tên nhà nghiên cứu, năm công bố.
+
+**An toàn nội dung:** không chẩn đoán, không khuyên điều trị, không thay thế chuyên gia. Chủ đề trầm cảm/burnout/quấy rối/tự hại phải có câu khuyến nghị tìm hỗ trợ và nguồn chính thức (ví dụ こころの耳 của 厚生労働省), không mô tả phương thức tự hại. Không bôi nhọ công ty/người thật.
+
+**Asset ưu tiên cho kênh (bổ sung MVP mục 5):** backgrounds: văn phòng Nhật (bàn mở), phòng họp, tàu điện đông, izakaya, phòng ngủ ban đêm, whiteboard lab. Props: laptop, điện thoại, đồng hồ, tài liệu, cốc cà phê, não, bóng đèn, dấu hỏi, mũi tên, biểu đồ cột A/B, nhãn "実験". Rig: phân biệt nhân vật bằng phụ kiện (cà vạt sếp, kính, tóc), không đổi màu đơn thuần. Nhân vật phụ (một phần M7) được ưu tiên làm sớm sau M3.
+
+**Demo M1 theo kênh (thay demo mục 5):** 5 cảnh ~30s, silent: (1) nhân viên nằm trên giường đêm Chủ nhật, đồng hồ 23:00; (2) thought bubble cảnh văn phòng, sếp chỉ tay; (3) lab whiteboard, biểu đồ cột A/B reveal; (4) sơ đồ não + bóng đèn sáng vàng; (5) ba ý chính text reveal, nhân vật đi bộ vào rồi vẫy tay. Có ít nhất hai chuyển động nối tiếp (đi → vẫy), camera slow zoom, palette trắng/đen/vàng, text Nhật bằng Noto Sans JP.

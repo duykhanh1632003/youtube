@@ -102,6 +102,11 @@ def test() -> None:
     run_npm("run", "build")
 
 
+def render() -> None:
+    require_setup()
+    subprocess.run([str(VENV_PYTHON), "-m", "studio.render"], cwd=ROOT, check=True)
+
+
 def doctor() -> None:
     print(f"Hệ điều hành: {platform.platform()} ({platform.machine()})")
     print(f"Ổ đĩa trống: {shutil.disk_usage(ROOT).free / 1024**3:.1f} GiB")
@@ -130,7 +135,7 @@ def main() -> int:
         sys.stdout.reconfigure(errors="backslashreplace")
         sys.stderr.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(prog="python -m studio")
-    commands = {"setup": setup, "dev": dev, "test": test, "doctor": doctor}
+    commands = {"setup": setup, "dev": dev, "test": test, "doctor": doctor, "render": render}
     parser.add_argument("command", choices=commands)
     try:
         return commands[parser.parse_args().command]() or 0

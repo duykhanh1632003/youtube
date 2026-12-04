@@ -10,8 +10,19 @@ import shutil
 import subprocess
 
 
+def media_executable(name: str) -> str | None:
+    configured = os.environ.get(f"{name.upper()}_PATH")
+    if configured:
+        return shutil.which(str(Path(configured).expanduser().resolve()))
+    installed = shutil.which(name)
+    if installed:
+        return installed
+    binary = f"{name}.exe" if os.name == "nt" else name
+    return shutil.which(str(Path(__file__).resolve().parents[1] / ".media-tools" / binary))
+
+
 def tool_version(name: str, flag: str = "--version") -> str | None:
-    executable = shutil.which(name)
+    executable = media_executable(name) if name in {"ffmpeg", "ffprobe"} else shutil.which(name)
     if not executable:
         return None
     try:

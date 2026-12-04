@@ -1,0 +1,314 @@
+{
+  "schema_version": 1,
+  "fps": 30,
+  "scenes": [
+    {
+      "scene_id": "s001",
+      "duration_frames": 180,
+      "narration_ja": "日曜の夜。明日の仕事がふと頭に浮かびます。",
+      "background_id": "bedroom_night",
+      "characters": [
+        {
+          "id": "main",
+          "rig_id": "stickman_v1",
+          "x": 0.4,
+          "y": 0.635,
+          "scale": 1,
+          "motion": "lie",
+          "accessory": "hair",
+          "travel": 0
+        }
+      ],
+      "props": [
+        {
+          "id": "bed",
+          "asset_id": "bed",
+          "x": 0.4,
+          "y": 0.71,
+          "scale": 1.3,
+          "reveal": 0
+        },
+        {
+          "id": "alarm_clock",
+          "asset_id": "alarm_clock",
+          "x": 0.61,
+          "y": 0.7,
+          "scale": 1,
+          "reveal": 0
+        }
+      ],
+      "events": [
+        {
+          "target": "main",
+          "action": "blink",
+          "at_ratio": 0.55
+        }
+      ],
+      "camera": {
+        "preset": "slow_zoom",
+        "strength": 0.08
+      },
+      "text": [
+        {
+          "label": "日曜日の夜",
+          "x": 0.1,
+          "y": 0.2,
+          "reveal": 0
+        }
+      ]
+    },
+    {
+      "scene_id": "s002",
+      "duration_frames": 180,
+      "narration_ja": "明日の会議で、何を言われるだろう。",
+      "background_id": "bedroom_night",
+      "characters": [
+        {
+          "id": "main",
+          "rig_id": "stickman_v1",
+          "x": 0.2,
+          "y": 0.69,
+          "scale": 0.68,
+          "motion": "think",
+          "accessory": "hair",
+          "travel": 0
+        },
+        {
+          "id": "boss",
+          "rig_id": "stickman_v1",
+          "x": 0.57,
+          "y": 0.48,
+          "scale": 0.8,
+          "motion": "point",
+          "accessory": "tie",
+          "travel": 0
+        }
+      ],
+      "props": [
+        {
+          "id": "thought_bubble",
+          "asset_id": "thought_bubble",
+          "x": 0.61,
+          "y": 0.47,
+          "scale": 1.18,
+          "reveal": 0
+        },
+        {
+          "id": "laptop",
+          "asset_id": "laptop",
+          "x": 0.76,
+          "y": 0.58,
+          "scale": 0.85,
+          "reveal": 0
+        },
+        {
+          "id": "question",
+          "asset_id": "question",
+          "x": 0.23,
+          "y": 0.36,
+          "scale": 0.8,
+          "reveal": 0.32
+        }
+      ],
+      "events": [
+        {
+          "target": "boss",
+          "action": "blink",
+          "at_ratio": 0.4
+        }
+      ],
+      "camera": {
+        "preset": "pan",
+        "strength": 0.07
+      },
+      "text": [
+        {
+          "label": "明日の会議が気になる",
+          "x": 0.12,
+          "y": 0.15,
+          "reveal": 0
+        }
+      ]
+    },
+    {
+      "scene_id": "s003",
+      "duration_frames": 180,
+      "narration_ja": "研究では、条件を分けて違いを比べます。",
+      "background_id": "whiteboard",
+      "characters": [
+        {
+          "id": "main",
+          "rig_id": "stickman_v1",
+          "x": 0.28,
+          "y": 0.64,
+          "scale": 1,
+          "motion": "point",
+          "accessory": "hair",
+          "travel": 0
+        }
+      ],
+      "props": [
+        {
+          "id": "experiment",
+          "asset_id": "experiment",
+          "x": 0.27,
+          "y": 0.32,
+          "scale": 1,
+          "reveal": 0
+        },
+        {
+          "id": "chart",
+          "asset_id": "chart",
+          "x": 0.65,
+          "y": 0.59,
+          "scale": 1.22,
+          "reveal": 0.27
+        }
+      ],
+      "events": [
+        {
+          "target": "main",
+          "action": "blink",
+          "at_ratio": 0.62
+        }
+      ],
+      "camera": {
+        "preset": "static",
+        "strength": 0
+      },
+      "text": [
+        {
+          "label": "条件を分けて比べる",
+          "x": 0.4,
+          "y": 0.28,
+          "reveal": 0
+        },
+        {
+          "label": "※ グラフは模式図",
+          "x": 0.5,
+          "y": 0.86,
+          "reveal": 0.5
+        }
+      ]
+    },
+    {
+      "scene_id": "s004",
+      "duration_frames": 180,
+      "narration_ja": "いま考えていることを、ひとつずつ言葉にしてみましょう。",
+      "background_id": "whiteboard",
+      "characters": [
+        {
+          "id": "main",
+          "rig_id": "stickman_v1",
+          "x": 0.23,
+          "y": 0.62,
+          "scale": 0.8,
+          "motion": "think",
+          "accessory": "hair",
+          "travel": 0
+        }
+      ],
+      "props": [
+        {
+          "id": "brain",
+          "asset_id": "brain",
+          "x": 0.48,
+          "y": 0.53,
+          "scale": 1.2,
+          "reveal": 0
+        },
+        {
+          "id": "arrow",
+          "asset_id": "arrow",
+          "x": 0.67,
+          "y": 0.53,
+          "scale": 0.8,
+          "reveal": 0.24
+        },
+        {
+          "id": "bulb",
+          "asset_id": "bulb",
+          "x": 0.78,
+          "y": 0.52,
+          "scale": 1.2,
+          "reveal": 0.36
+        }
+      ],
+      "events": [
+        {
+          "target": "main",
+          "action": "look_up",
+          "at_ratio": 0.37
+        }
+      ],
+      "camera": {
+        "preset": "slow_zoom",
+        "strength": 0.045
+      },
+      "text": [
+        {
+          "label": "気になることを言葉にする",
+          "x": 0.18,
+          "y": 0.25,
+          "reveal": 0
+        }
+      ]
+    },
+    {
+      "scene_id": "s005",
+      "duration_frames": 180,
+      "narration_ja": "気づく。書き出す。明日の一歩を決める。",
+      "background_id": "whiteboard",
+      "characters": [
+        {
+          "id": "main",
+          "rig_id": "stickman_v1",
+          "x": 0.14,
+          "y": 0.63,
+          "scale": 0.9,
+          "motion": "walk",
+          "accessory": "hair",
+          "travel": 0.22
+        }
+      ],
+      "props": [],
+      "events": [
+        {
+          "target": "main",
+          "action": "wave",
+          "at_ratio": 0.53
+        }
+      ],
+      "camera": {
+        "preset": "static",
+        "strength": 0
+      },
+      "text": [
+        {
+          "label": "明日に向けて",
+          "x": 0.49,
+          "y": 0.27,
+          "reveal": 0
+        },
+        {
+          "label": "①  気づく",
+          "x": 0.49,
+          "y": 0.43,
+          "reveal": 0.14
+        },
+        {
+          "label": "②  書き出す",
+          "x": 0.49,
+          "y": 0.55,
+          "reveal": 0.36
+        },
+        {
+          "label": "③  明日の一歩を決める",
+          "x": 0.49,
+          "y": 0.67,
+          "reveal": 0.61
+        }
+      ]
+    }
+  ]
+}

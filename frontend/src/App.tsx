@@ -3,12 +3,14 @@ import {
   LockKeyhole, Plus, Settings,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { Preview } from './Preview'
 import { Button } from './components/ui/button'
 
 const pages = {
   projects: { title: 'Dự án', icon: FolderOpen },
   new: { title: 'Video mới', icon: Plus },
   assets: { title: 'Tài nguyên', icon: Layers3 },
+  preview: { title: 'Xem trước', icon: Clapperboard },
   queue: { title: 'Hàng đợi render', icon: ListVideo },
   settings: { title: 'Cài đặt', icon: Settings },
   health: { title: 'Kiểm tra hệ thống', icon: Activity },
@@ -169,6 +171,7 @@ export function App() {
             </>
           )}
           {page === 'assets' && <EmptyState message="Chưa có tài nguyên trong thư viện." />}
+          {page === 'preview' && <Preview />}
           {page === 'queue' && <EmptyState message="Chưa có tác vụ render." />}
           {page === 'settings' && (
             <section className="space-y-4 rounded-2xl border border-border bg-card p-6">

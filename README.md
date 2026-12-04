@@ -58,3 +58,50 @@ python3 -m studio test
 ```
 
 Trên Windows dùng `py -3 -m studio test`. Lệnh chạy pytest, Vitest và kiểm tra kiểu TypeScript trước khi build vào `frontend/dist/`. CI chạy cùng lệnh trên macOS và Windows. Xem kết quả thực tế và hạng mục chờ xác minh trong [PROGRESS.md](PROGRESS.md).
+
+## M1 · Xem trước và xuất demo
+
+Sau khi setup, mở **Xem trước** trong sidebar hoặc đi đến `#preview` trong Studio.
+Demo có 5 cảnh tiếng Nhật, dài 30 giây, không có âm thanh. Thanh timeline
+tua theo khung hình. Khi vùng trình xem có focus, nhấn Space để phát hoặc
+tạm dừng, ←/→ để tua một khung, Shift + ←/→ để tua một giây.
+
+Cài Chromium Headless Shell của Playwright trong dự án. Chạy từ thư mục gốc.
+
+**macOS**
+
+```sh
+cd frontend
+PLAYWRIGHT_BROWSERS_PATH="$PWD/../.playwright-browsers" npx playwright install chromium --only-shell
+cd ..
+node frontend/render.mjs test fixtures/demo_m1.json
+python3 -m studio render
+```
+
+**Windows PowerShell**
+
+```powershell
+Set-Location frontend
+$env:PLAYWRIGHT_BROWSERS_PATH = Join-Path (Split-Path -Parent $PWD.Path) '.playwright-browsers'
+npx playwright install chromium --only-shell
+Set-Location ..
+node frontend/render.mjs test fixtures/demo_m1.json
+python -m studio render
+```
+
+Renderer dùng Chromium đã cài trong `.playwright-browsers/`. Lệnh test chạy
+T10 trên pixel RGBA và in hash SHA-256 trước và sau thao tác tua. Lệnh render
+kiểm tra fixture bằng Pydantic, truyền từng PNG qua pipe vào FFmpeg và dùng
+ffprobe đếm số khung giải mã, kiểm tra H.264 1920×1080, 30 FPS và thời lượng.
+Sau khi kiểm tra, file xuất nằm ở `projects/demo_m1/video.mp4`.
+
+FFmpeg cần có encoder `libx264` và một binary ffprobe thật để xác minh output.
+Công cụ được tìm theo thứ tự `FFMPEG_PATH`/`FFPROBE_PATH`, PATH, rồi
+`.media-tools/ffmpeg` và `.media-tools/ffprobe` (thêm `.exe` trên Windows).
+Thư mục `.media-tools/` được Git bỏ qua. Có thể lấy binary phù hợp với hệ
+điều hành từ trang [FFmpeg Downloads](https://ffmpeg.org/download.html).
+Bản có `--enable-gpl` và `libx264` dùng GPL, binary chỉ lưu cục bộ cho demo.
+
+Preview và export ưu tiên Noto Sans JP cài trên hệ thống. Nếu thiếu, renderer
+dùng Hiragino Sans trên macOS, Yu Gothic hoặc Meiryo trên Windows, rồi tới
+sans-serif hệ thống. Preview và CLI đều báo khi không phát hiện được Noto Sans JP.
