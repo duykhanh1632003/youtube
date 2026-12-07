@@ -166,9 +166,9 @@ export function renderTelopHtml(
 ): string {
   if (!text || !text.trim()) return ''
   const isVert = w < h
-  const fontSize = isVert ? 42 : 46
-  const bottom = isVert ? 150 : 42
-  const maxW = w - 120
+  const fontSize = isVert ? 42 : 45
+  const bottom = isVert ? 148 : 26
+  const maxW = w - 84
   const lines = text.trim().split('\n').slice(0, 2)
   const longest = Math.max(6, ...lines.map(l => l.length))
   const svgW = Math.min(maxW, Math.max(520, Math.round(longest * fontSize * 1.06 + 48)))
@@ -217,9 +217,9 @@ export function renderTelopHtml(
 export function renderChapterHeaderHtml(title: string | null | undefined, channelName: string, palette: Palette): string {
   if (!title && !channelName) return ''
   return `
-    <div style="position:absolute; left:44px; top:34px; z-index:35; display:flex; align-items:center; gap:12px;">
-      ${channelName ? `<div style="background:#0F172A; color:${palette.accent}; border:2px solid ${palette.accent}; padding:8px 20px; border-radius:12px; font-weight:800; font-size:22px; box-shadow:0 6px 16px rgba(0,0,0,0.25);">${escapeHtml(channelName)}</div>` : ''}
-      ${title ? `<div style="background:rgba(255,255,255,0.94); color:#0F172A; border-left:8px solid ${palette.accent}; padding:8px 22px; border-radius:10px; font-weight:800; font-size:24px; box-shadow:0 6px 16px rgba(0,0,0,0.18);">${escapeHtml(title)}</div>` : ''}
+    <div style="position:absolute; left:34px; top:22px; z-index:35; display:flex; align-items:center; gap:10px;">
+      ${channelName ? `<div style="background:rgba(15,23,42,0.92); color:${palette.accent}; border:2px solid ${palette.accent}; padding:6px 16px; border-radius:10px; font-weight:800; font-size:20px; box-shadow:0 6px 16px rgba(0,0,0,0.25);">${escapeHtml(channelName)}</div>` : ''}
+      ${title ? `<div style="background:rgba(255,255,255,0.94); color:#0F172A; border-left:7px solid ${palette.accent}; padding:6px 18px; border-radius:10px; font-weight:800; font-size:22px; box-shadow:0 6px 16px rgba(0,0,0,0.18);">${escapeHtml(title)}</div>` : ''}
     </div>
   `
 }

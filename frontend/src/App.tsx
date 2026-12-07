@@ -202,6 +202,8 @@ export function App() {
               {route.page === 'new' && (
                 <NewProjectPage
                   aiMode={data?.ai_mode ?? 'OFFLINE'}
+                  characters={characters}
+                  assets={assets}
                   onCreated={id => { loadWorkspaceData(); navigate(`workspace/${id}`) }}
                 />
               )}

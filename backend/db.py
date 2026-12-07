@@ -163,6 +163,17 @@ def init_db() -> None:
             conn.execute("ALTER TABLE projects ADD COLUMN renderer_mode TEXT NOT NULL DEFAULT 'v2_template'")
         if "style_bible" not in cols:
             conn.execute("ALTER TABLE projects ADD COLUMN style_bible TEXT NOT NULL DEFAULT ''")
+        if "story_style" not in cols:
+            conn.execute("ALTER TABLE projects ADD COLUMN story_style TEXT NOT NULL DEFAULT 'science_explainer'")
+        asset_cols = {row["name"] for row in conn.execute("PRAGMA table_info(assets)").fetchall()}
+        if "source_url" not in asset_cols:
+            conn.execute("ALTER TABLE assets ADD COLUMN source_url TEXT NOT NULL DEFAULT ''")
+        if "license_url" not in asset_cols:
+            conn.execute("ALTER TABLE assets ADD COLUMN license_url TEXT NOT NULL DEFAULT ''")
+        if "author" not in asset_cols:
+            conn.execute("ALTER TABLE assets ADD COLUMN author TEXT NOT NULL DEFAULT ''")
+        if "attribution_required" not in asset_cols:
+            conn.execute("ALTER TABLE assets ADD COLUMN attribution_required INTEGER NOT NULL DEFAULT 0")
         _seed_default_characters(conn)
 
 
@@ -184,6 +195,7 @@ def _row_to_project(row: sqlite3.Row) -> dict[str, Any]:
         "topic": row["topic"],
         "channel_name": row["channel_name"],
         "style_preset": row["style_preset"],
+        "story_style": row["story_style"] if "story_style" in row.keys() else "science_explainer",
         "visual_mode": row["visual_mode"],
         "renderer_mode": row["renderer_mode"] if "renderer_mode" in row.keys() else "v2_template",
         "style_bible": row["style_bible"] if "style_bible" in row.keys() else "",
@@ -229,11 +241,11 @@ def create_project(data: dict[str, Any]) -> dict[str, Any]:
         conn.execute(
             """
             INSERT INTO projects (
-                id, title, topic, channel_name, style_preset, visual_mode, renderer_mode, style_bible,
+                id, title, topic, channel_name, style_preset, story_style, visual_mode, renderer_mode, style_bible,
                 aspect, target_seconds, source_notes, palette_json, speakers_json, reading_dict_json,
                 outline_json, script_json, storyboard_json, review_json, seo_json,
                 bgm_asset_id, bgm_volume, burn_subtitles, revision, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
             """,
             (
                 project_id,
@@ -241,6 +253,7 @@ def create_project(data: dict[str, Any]) -> dict[str, Any]:
                 data["topic"],
                 data.get("channel_name", "ココロの研究室"),
                 data.get("style_preset", "psychology_office"),
+                data.get("story_style", "science_explainer"),
                 data.get("visual_mode", "hybrid"),
                 data.get("renderer_mode", "v2_template"),
                 data.get("style_bible", ""),
@@ -271,7 +284,7 @@ def update_project(project_id: str, patch: dict[str, Any]) -> dict[str, Any] | N
         return None
     mapping: dict[str, tuple[str, Any]] = {}
     simple_fields = (
-        "title", "topic", "channel_name", "style_preset", "visual_mode",
+        "title", "topic", "channel_name", "style_preset", "story_style", "visual_mode",
         "renderer_mode", "style_bible", "aspect", "target_seconds", "source_notes", "bgm_volume",
     )
     for key in simple_fields:
@@ -486,8 +499,11 @@ def save_asset_record(record: dict[str, Any]) -> dict[str, Any]:
     with db_conn() as conn:
         conn.execute(
             """
-            INSERT INTO assets (id, kind, name, filename, mime_type, path, sha256, size_bytes, duration_ms, credit, license, tags_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO assets (
+                id, kind, name, filename, mime_type, path, sha256, size_bytes, duration_ms,
+                credit, license, source_url, license_url, author, attribution_required, tags_json, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record["id"],
@@ -501,6 +517,10 @@ def save_asset_record(record: dict[str, Any]) -> dict[str, Any]:
                 record.get("duration_ms"),
                 record.get("credit", ""),
                 record.get("license", "user-owned"),
+                record.get("source_url", ""),
+                record.get("license_url", ""),
+                record.get("author", ""),
+                1 if record.get("attribution_required") else 0,
                 json.dumps(record.get("tags") or [], ensure_ascii=False),
                 now,
             ),
@@ -509,6 +529,7 @@ def save_asset_record(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def _row_to_asset(row: sqlite3.Row) -> dict[str, Any]:
+    keys = row.keys()
     return {
         "id": row["id"],
         "kind": row["kind"],
@@ -521,6 +542,10 @@ def _row_to_asset(row: sqlite3.Row) -> dict[str, Any]:
         "duration_ms": row["duration_ms"],
         "credit": row["credit"],
         "license": row["license"],
+        "source_url": row["source_url"] if "source_url" in keys else "",
+        "license_url": row["license_url"] if "license_url" in keys else "",
+        "author": row["author"] if "author" in keys else "",
+        "attribution_required": bool(row["attribution_required"]) if "attribution_required" in keys else False,
         "tags": json.loads(row["tags_json"] or "[]"),
         "created_at": row["created_at"],
     }
@@ -827,44 +852,86 @@ def delete_research_report(report_id: str) -> bool:
 
 _DEFAULT_CHARACTERS: list[dict[str, Any]] = [
     {
-        "id": "char_chibi_mika",
-        "name": "ミカ (Anime Chibi)",
-        "archetype": "anime_chibi",
+        "id": "char_vtuber_aoi",
+        "name": "アオイ (VTuber Khoa học)",
+        "archetype": "vtuber_anime",
         "config": {
-            "archetype": "anime_chibi",
-            "hair_style": "bob",
-            "hair_color": "#1E293B",
-            "skin_color": "#FFE4D1",
-            "outfit_style": "hoodie",
-            "outfit_color": "#F5C518",
-            "accent_color": "#EF4444",
-            "eye_color": "#3B82F6",
+            "v10_upgraded": True,
+            "archetype": "vtuber_anime",
+            "hair_style": "long",
+            "hair_color": "#1E3A8A",
+            "skin_color": "#FFE6D5",
+            "outfit_style": "blazer",
+            "outfit_color": "#F8FAFC",
+            "accent_color": "#F5C518",
+            "eye_color": "#2563EB",
+            "eye_style": "anime",
+            "facial_detail": "blush",
             "accessory": "ribbon",
+            "hand_prop": "pointer",
             "species": "cat",
+            "recommended_voice": "ja-JP-NanamiNeural",
+            "persona_bio": "MC VTuber Khoa học trẻ trung, thông minh, dẫn dắt mạch lạc bằng câu hỏi ngược và ví dụ trực quan.",
+            "speech_style": "明るく知的なです・ます調",
+            "catchphrase_ja": "実はこれ、科学的にすごく面白い理由があるんです！",
         },
     },
     {
-        "id": "char_neko_sensei",
-        "name": "ネコ先生 (Mascot Cat)",
-        "archetype": "mascot_cat",
+        "id": "char_scholar_ren",
+        "name": "レン博士 (Giáo sư Thần kinh)",
+        "archetype": "sensei_scholar",
         "config": {
-            "archetype": "mascot_cat",
-            "hair_style": "short",
-            "hair_color": "#FDBA74",
-            "skin_color": "#FFF7ED",
-            "outfit_style": "suit",
-            "outfit_color": "#0F172A",
-            "accent_color": "#EF4444",
-            "eye_color": "#111827",
-            "accessory": "bowtie",
+            "v10_upgraded": True,
+            "archetype": "sensei_scholar",
+            "hair_style": "parted_sensei",
+            "hair_color": "#475569",
+            "skin_color": "#FDE2CC",
+            "outfit_style": "lab_coat",
+            "outfit_color": "#1E293B",
+            "accent_color": "#0EA5E9",
+            "eye_color": "#0F172A",
+            "eye_style": "anime",
+            "facial_detail": "none",
+            "accessory": "glasses",
+            "hand_prop": "flask",
             "species": "cat",
+            "recommended_voice": "ja-JP-KeitaNeural",
+            "persona_bio": "Giáo sư thần kinh học điềm đạm, chuyên trích dẫn thí nghiệm đối chứng và giải thích cơ chế não bộ dễ hiểu.",
+            "speech_style": "落ち着いた信頼感のある研究者口調",
+            "catchphrase_ja": "データと実験から冷静に見ていきましょう。",
+        },
+    },
+    {
+        "id": "char_chibi_mika",
+        "name": "ミカ (MC Tâm lý Đời sống)",
+        "archetype": "vtuber_anime",
+        "config": {
+            "v10_upgraded": True,
+            "archetype": "vtuber_anime",
+            "hair_style": "bob",
+            "hair_color": "#5C3A21",
+            "skin_color": "#FFE4D1",
+            "outfit_style": "cardigan",
+            "outfit_color": "#F59E0B",
+            "accent_color": "#EF4444",
+            "eye_color": "#92400E",
+            "eye_style": "anime",
+            "facial_detail": "blush",
+            "accessory": "ribbon",
+            "hand_prop": "coffee",
+            "species": "cat",
+            "recommended_voice": "ja-JP-ShioriNeural",
+            "persona_bio": "Người dẫn chuyện tâm lý học ấm áp, đồng cảm sâu sắc với áp lực công sở và thói quen hàng ngày.",
+            "speech_style": "優しく共感する丁寧な話し方",
+            "catchphrase_ja": "そんな経験、きっと誰にでもありますよね。",
         },
     },
     {
         "id": "char_pro_kenji",
-        "name": "ケンジ (Business Flat)",
+        "name": "ケンジ (Chuyên gia Kinh tế PIVOT)",
         "archetype": "business_flat",
         "config": {
+            "v10_upgraded": True,
             "archetype": "business_flat",
             "hair_style": "short",
             "hair_color": "#0F172A",
@@ -872,41 +939,242 @@ _DEFAULT_CHARACTERS: list[dict[str, Any]] = [
             "outfit_style": "suit",
             "outfit_color": "#1E3A5F",
             "accent_color": "#F5C518",
-            "eye_color": "#111827",
+            "eye_color": "#1E293B",
+            "eye_style": "anime",
+            "facial_detail": "none",
             "accessory": "glasses",
+            "hand_prop": "tablet",
             "species": "cat",
+            "recommended_voice": "ja-JP-DaichiNeural",
+            "persona_bio": "Chuyên gia phân tích kinh tế & hiệu suất công việc kiểu PIVOT, sắc bén, giàu số liệu thực tế.",
+            "speech_style": "論理的で歯切れの良いビジネス解説調",
+            "catchphrase_ja": "結論から言うと、鍵は「仕組み化」にあります。",
+        },
+    },
+    {
+        "id": "char_tech_sora",
+        "name": "ソラ (Tech & AI Creator)",
+        "archetype": "vtuber_anime",
+        "config": {
+            "v10_upgraded": True,
+            "archetype": "vtuber_anime",
+            "hair_style": "spiky",
+            "hair_color": "#0F172A",
+            "skin_color": "#FFE5D4",
+            "outfit_style": "hoodie",
+            "outfit_color": "#2563EB",
+            "accent_color": "#22D3EE",
+            "eye_color": "#0284C7",
+            "eye_style": "anime",
+            "facial_detail": "none",
+            "accessory": "headphones",
+            "hand_prop": "phone",
+            "species": "cat",
+            "recommended_voice": "ja-JP-NaokiNeural",
+            "persona_bio": "Creator công nghệ năng động, giải thích hệ thống phức tạp bằng góc nhìn đời thường dễ nhớ.",
+            "speech_style": "テンポが良く親しみやすい解説調",
+            "catchphrase_ja": "ここが一番のブレイクスルーなんです！",
+        },
+    },
+    {
+        "id": "char_student_hinata",
+        "name": "ヒナタ (Bạn dẫn Phản biện)",
+        "archetype": "anime_chibi",
+        "config": {
+            "v10_upgraded": True,
+            "archetype": "anime_chibi",
+            "hair_style": "twintails",
+            "hair_color": "#7C2D12",
+            "skin_color": "#FFE8D9",
+            "outfit_style": "seifuku",
+            "outfit_color": "#1E3A8A",
+            "accent_color": "#F43F5E",
+            "eye_color": "#EA580C",
+            "eye_style": "anime",
+            "facial_detail": "blush",
+            "accessory": "ribbon",
+            "hand_prop": "book",
+            "species": "cat",
+            "recommended_voice": "ja-JP-MayuNeural",
+            "persona_bio": "Bạn dẫn đóng vai khán giả tò mò, hay đặt đúng những câu hỏi thắc mắc đời thường nhất.",
+            "speech_style": "素直でリアクション豊かな会話調",
+            "catchphrase_ja": "えっ、どうしてそうなるんですか！？",
+        },
+    },
+    {
+        "id": "char_doctor_haruka",
+        "name": "ハルカ医師 (Bác sĩ Y khoa)",
+        "archetype": "sensei_scholar",
+        "config": {
+            "v10_upgraded": True,
+            "archetype": "sensei_scholar",
+            "hair_style": "ponytail",
+            "hair_color": "#1E293B",
+            "skin_color": "#FFE6D6",
+            "outfit_style": "lab_coat",
+            "outfit_color": "#0284C7",
+            "accent_color": "#10B981",
+            "eye_color": "#0F766E",
+            "eye_style": "anime",
+            "facial_detail": "blush",
+            "accessory": "none",
+            "hand_prop": "clipboard",
+            "species": "cat",
+            "recommended_voice": "ja-JP-AoiNeural",
+            "persona_bio": "Bác sĩ chuyên khoa giải thích giấc ngủ, dinh dưỡng, hormone và sức khỏe chuẩn y học thực chứng.",
+            "speech_style": "安心感のある丁寧な医療解説口調",
+            "catchphrase_ja": "体のサインを正しく読み解いていきましょう。",
+        },
+    },
+    {
+        "id": "char_history_ryo",
+        "name": "リョウ (Dẫn chuyện Lịch sử)",
+        "archetype": "sensei_scholar",
+        "config": {
+            "v10_upgraded": True,
+            "archetype": "sensei_scholar",
+            "hair_style": "wavy_lob",
+            "hair_color": "#1C1917",
+            "skin_color": "#FDE2CC",
+            "outfit_style": "kimono",
+            "outfit_color": "#1E293B",
+            "accent_color": "#D97706",
+            "eye_color": "#44403C",
+            "eye_style": "anime",
+            "facial_detail": "none",
+            "accessory": "none",
+            "hand_prop": "book",
+            "species": "cat",
+            "recommended_voice": "ja-JP-KeitaNeural",
+            "persona_bio": "Người kể chuyện lịch sử & bí ẩn văn hóa cuốn hút như phim tài liệu NHK.",
+            "speech_style": "物語に引き込む重厚なドキュメンタリー口調",
+            "catchphrase_ja": "歴史の舞台裏には、もう一つの真実が眠っています。",
+        },
+    },
+    {
+        "id": "char_neko_sensei",
+        "name": "タマ先生 (Mèo Giáo sư Kawaii)",
+        "archetype": "mascot_cat",
+        "config": {
+            "v10_upgraded": True,
+            "archetype": "mascot_cat",
+            "hair_style": "short",
+            "hair_color": "#F59E0B",
+            "skin_color": "#FFFBEB",
+            "outfit_style": "suit",
+            "outfit_color": "#1E293B",
+            "accent_color": "#EF4444",
+            "eye_color": "#059669",
+            "eye_style": "anime",
+            "facial_detail": "blush",
+            "accessory": "bowtie",
+            "hand_prop": "pointer",
+            "species": "cat",
+            "recommended_voice": "ja-JP-NanamiNeural",
+            "persona_bio": "Thầy giáo Mèo đáng yêu nhưng cực kỳ uyên bác, hay tóm tắt quy luật khó thành câu cực ngắn.",
+            "speech_style": "親しみやすくユーモアのある先生口調",
+            "catchphrase_ja": "ここテストに出るくらい大事ですよ！",
+        },
+    },
+    {
+        "id": "char_shiba_maru",
+        "name": "シバ丸 (Shiba Năng động)",
+        "archetype": "mascot_cat",
+        "config": {
+            "v10_upgraded": True,
+            "archetype": "mascot_cat",
+            "hair_style": "short",
+            "hair_color": "#EA580C",
+            "skin_color": "#FFF7ED",
+            "outfit_style": "hoodie",
+            "outfit_color": "#0284C7",
+            "accent_color": "#FACC15",
+            "eye_color": "#1E293B",
+            "eye_style": "anime",
+            "facial_detail": "blush",
+            "accessory": "bowtie",
+            "hand_prop": "magnifier",
+            "species": "shiba",
+            "recommended_voice": "ja-JP-NaokiNeural",
+            "persona_bio": "Chú chó Shiba bạn dẫn nhiệt huyết, chuyên đi săn lùng ví dụ đời thực.",
+            "speech_style": "元気いっぱいの相棒口調",
+            "catchphrase_ja": "なるほど！そういうカラクリだったんですね！",
+        },
+    },
+    {
+        "id": "char_owl_fukuro",
+        "name": "フクロウ博士 (Cú Thông Thái)",
+        "archetype": "mascot_cat",
+        "config": {
+            "v10_upgraded": True,
+            "archetype": "mascot_cat",
+            "hair_style": "short",
+            "hair_color": "#78350F",
+            "skin_color": "#FEF3C7",
+            "outfit_style": "blazer",
+            "outfit_color": "#312E81",
+            "accent_color": "#F59E0B",
+            "eye_color": "#D97706",
+            "eye_style": "round",
+            "facial_detail": "none",
+            "accessory": "glasses",
+            "hand_prop": "book",
+            "species": "owl",
+            "recommended_voice": "ja-JP-DaichiNeural",
+            "persona_bio": "Bác học Cú đêm chuyên giải mã sách hay, triết lý sống và khoa học hành vi.",
+            "speech_style": "博識で穏やかな解説調",
+            "catchphrase_ja": "古今東西の知恵をひもといてみましょう。",
         },
     },
     {
         "id": "char_ai_nova",
-        "name": "NOVA (3D Cyber Bot)",
+        "name": "NOVA-X (Hologram AI Host)",
         "archetype": "cyber_bot",
         "config": {
+            "v10_upgraded": True,
             "archetype": "cyber_bot",
             "hair_style": "short",
             "hair_color": "#0EA5E9",
-            "skin_color": "#E2E8F0",
-            "outfit_style": "labcoat",
-            "outfit_color": "#1E293B",
+            "skin_color": "#F1F5F9",
+            "outfit_style": "astronaut",
+            "outfit_color": "#0F172A",
             "accent_color": "#22D3EE",
             "eye_color": "#22D3EE",
+            "eye_style": "anime",
+            "facial_detail": "none",
             "accessory": "headphones",
+            "hand_prop": "tablet",
             "species": "cat",
+            "recommended_voice": "ja-JP-KeitaNeural",
+            "persona_bio": "Trợ lý AI tương lai phân tích dữ liệu lớn, công nghệ, vũ trụ và xu hướng tương lai.",
+            "speech_style": "クールで明快な次世代AIナビゲーター口調",
+            "catchphrase_ja": "最新データから最適解をスキャンします。",
         },
     },
 ]
 
 
 def _seed_default_characters(conn: sqlite3.Connection) -> None:
-    row = conn.execute("SELECT COUNT(*) AS cnt FROM custom_characters").fetchone()
-    if row and int(row["cnt"]) > 0:
-        return
+    existing_rows = {
+        r["id"]: json.loads(r["config_json"] or "{}")
+        for r in conn.execute("SELECT id, config_json FROM custom_characters").fetchall()
+    }
     now = utc_now()
     for ch in _DEFAULT_CHARACTERS:
-        conn.execute(
-            "INSERT INTO custom_characters (id, name, archetype, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (ch["id"], ch["name"], ch["archetype"], json.dumps(ch["config"], ensure_ascii=False), now, now),
-        )
+        cid = ch["id"]
+        if cid not in existing_rows:
+            conn.execute(
+                "INSERT INTO custom_characters (id, name, archetype, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (cid, ch["name"], ch["archetype"], json.dumps(ch["config"], ensure_ascii=False), now, now),
+            )
+        else:
+            old_cfg = existing_rows[cid]
+            # Smoothly upgrade untouched v4 seed presets to v10 studio art without overwriting user uploads
+            if not old_cfg.get("v10_upgraded") and not old_cfg.get("sprite_asset_id") and not old_cfg.get("custom_svg_parts") and not old_cfg.get("persona_bio"):
+                conn.execute(
+                    "UPDATE custom_characters SET name = ?, archetype = ?, config_json = ?, updated_at = ? WHERE id = ?",
+                    (ch["name"], ch["archetype"], json.dumps(ch["config"], ensure_ascii=False), now, cid),
+                )
 
 
 def _row_to_custom_character(row: sqlite3.Row) -> dict[str, Any]:

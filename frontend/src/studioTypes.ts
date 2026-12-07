@@ -102,6 +102,7 @@ export interface SpeakerProfile {
   intonation: number
   volume: number
   default_sprite_asset_id?: string | null
+  custom_character_id?: string | null
 }
 
 export interface OutlineChapter {
@@ -165,12 +166,15 @@ export interface SeoData {
   }
 }
 
+export type StoryStyle = 'science_explainer' | 'life_psychology' | 'book_framework' | 'career_finance' | 'balanced'
+
 export interface Project {
   id: string
   title: string
   topic: string
   channel_name: string
   style_preset: string
+  story_style?: StoryStyle
   visual_mode: 'stickman' | 'tachie' | 'hybrid'
   renderer_mode: 'v1_canvas' | 'v2_template'
   style_bible: string
@@ -203,8 +207,29 @@ export interface AssetItem {
   duration_ms?: number | null
   credit: string
   license: string
+  source_url?: string
+  license_url?: string
+  author?: string
+  attribution_required?: boolean
   tags: string[]
   created_at: string
+}
+
+export interface WebMediaCandidate {
+  provider: 'wikimedia' | 'openverse' | 'pexels'
+  source_id: string
+  title: string
+  thumbnail_url: string
+  download_url: string
+  page_url: string
+  author: string
+  license_code: string
+  license_url: string
+  attribution_required: boolean
+  attribution_badge: string
+  width: number
+  height: number
+  mime_type: string
 }
 
 export interface AutopilotStep {
@@ -221,7 +246,7 @@ export interface AutopilotResult {
   warnings?: string[]
   config?: {
     quality?: 'draft_720p' | 'standard_1080p' | 'high_1080p'
-    visual_strategy?: 'template_only' | 'ai_images'
+    visual_strategy?: 'web_evidence_hybrid' | 'web_plus_ai' | 'template_only' | 'ai_images'
     voice_mode?: 'edge_tts' | 'macos_say' | 'project'
     include_shorts?: boolean
   }
@@ -460,7 +485,16 @@ export interface PexelsVideoItem {
 export interface CustomCharacter {
   id: string
   name: string
-  archetype: 'anime_chibi' | 'mascot_cat' | 'business_flat' | 'cyber_bot' | 'stickman_v1' | 'tachie_v1'
+  archetype:
+    | 'vtuber_anime'
+    | 'sensei_scholar'
+    | 'anime_chibi'
+    | 'mascot_cat'
+    | 'business_flat'
+    | 'cyber_bot'
+    | 'stickman_v1'
+    | 'tachie_v1'
+    | 'ai_svg_rig'
   config: Record<string, unknown>
   created_at: string
   updated_at: string
@@ -487,6 +521,7 @@ export interface ProjectIdea {
   topic: string
   channel_name: string
   style_preset: 'psychology_office' | 'science_weather' | 'storytelling' | 'tech_business' | 'custom'
+  story_style?: StoryStyle
   visual_mode: 'hybrid' | 'stickman' | 'tachie'
   renderer_mode: 'v2_template' | 'v1_canvas'
   aspect: '16:9' | '9:16'

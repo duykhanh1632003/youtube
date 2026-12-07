@@ -1,9 +1,28 @@
-import { ChevronDown, ChevronUp, Plus, RefreshCw, Rocket, Sparkles, Wand2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { ChevronDown, ChevronUp, Plus, RefreshCw, Rocket, Sparkles, Users, Wand2 } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { renderAvatarHtml } from '../../../renderer/v2/characters'
+import type { Character, RigId } from '../../../renderer/types'
 import { api } from '../api'
 import { Button } from '../components/ui/button'
-import { aiModeBadge, isAiActive, type AiMode, type ChannelPreset, type ProjectIdea, type SpeakerProfile } from '../studioTypes'
+import {
+  aiModeBadge,
+  isAiActive,
+  type AiMode,
+  type AssetItem,
+  type ChannelPreset,
+  type CustomCharacter,
+  type ProjectIdea,
+  type SpeakerProfile,
+  type StoryStyle,
+} from '../studioTypes'
 import { Stepper } from './ProjectsPage'
+
+const STORY_STYLES: { id: StoryStyle; label: string; hint: string }[] = [
+  { id: 'science_explainer', label: 'Khoa học giải thích sâu', hint: 'Cơ chế não bộ · Thí nghiệm · Ẩn dụ (kiểu Kurzgesagt)' },
+  { id: 'life_psychology', label: 'Tâm lý & Đời sống', hint: 'Nhiều ví dụ あるある · Tin nhắn · Tình huống thật' },
+  { id: 'book_framework', label: 'Đúc kết Sách & Tư duy', hint: 'Mô hình hệ thống · Sai vs Đúng · Hành động 2 phút' },
+  { id: 'career_finance', label: 'Tài chính & Công sở', hint: 'Số liệu thực chiến · Bài học sự nghiệp Nhật' },
+]
 
 const TOPIC_CHIPS = [
   'Tâm lý học & Công sở Nhật',
@@ -20,10 +39,79 @@ const TOPIC_CHIPS = [
 
 interface Props {
   aiMode?: AiMode
+  characters?: CustomCharacter[]
+  assets?: AssetItem[]
   onCreated: (id: string) => void
 }
 
-export function NewProjectPage({ aiMode = 'OFFLINE', onCreated }: Props) {
+function MiniAvatarCard({
+  character,
+  assetUrls,
+  roleTag,
+  selected,
+  onClick,
+}: {
+  character: CustomCharacter
+  assetUrls: Record<string, string>
+  roleTag?: string | null
+  selected: boolean
+  onClick: () => void
+}) {
+  const cfg = (character.config ?? {}) as Record<string, unknown>
+  const accent = String(cfg.accent_color ?? '#F5C518')
+  const html = useMemo(() => {
+    const mockChar: Character = {
+      id: character.id,
+      rig_id: character.archetype as RigId,
+      x: 0.5,
+      y: 0.65,
+      scale: 1,
+      motion: 'talk',
+      accessory: 'none',
+      travel: 0,
+      emotion: 'happy',
+      sprite_asset_id: (cfg.sprite_asset_id as string | null) ?? null,
+      avatar_config: { ...cfg, archetype: character.archetype },
+    }
+    return renderAvatarHtml(mockChar, assetUrls, 18, 12, false, false, 0, accent)
+  }, [character, cfg, assetUrls, accent])
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`group relative flex w-36 shrink-0 flex-col items-center rounded-xl border p-2 text-left transition ${
+        selected
+          ? 'border-primary bg-primary/10 ring-2 ring-primary/35'
+          : 'border-border bg-background/85 hover:border-primary/40 hover:bg-muted/40'
+      }`}
+    >
+      {roleTag && (
+        <span className="absolute right-1.5 top-1.5 z-10 rounded-full bg-primary px-1.5 py-0.5 text-[9px] font-bold text-primary-foreground shadow">
+          {roleTag}
+        </span>
+      )}
+      <div className="relative h-24 w-28 overflow-hidden rounded-lg bg-slate-900/85">
+        <div
+          style={{
+            width: '280px',
+            height: '380px',
+            transform: 'scale(0.30) translate(42px, -30px)',
+            transformOrigin: 'top left',
+            pointerEvents: 'none',
+          }}
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      </div>
+      <p className="mt-1.5 line-clamp-1 w-full text-center text-[11px] font-semibold text-foreground">{character.name}</p>
+      <p className="line-clamp-1 w-full text-center text-[10px] text-muted-foreground">
+        {String(cfg.persona_bio || character.archetype)}
+      </p>
+    </button>
+  )
+}
+
+export function NewProjectPage({ aiMode = 'OFFLINE', characters = [], assets = [], onCreated }: Props) {
   const [presets, setPresets] = useState<ChannelPreset[]>([])
   const [activePresetId, setActivePresetId] = useState<string>('')
   const [selectedNiche, setSelectedNiche] = useState<string>(TOPIC_CHIPS[0])
@@ -32,7 +120,7 @@ export function NewProjectPage({ aiMode = 'OFFLINE', onCreated }: Props) {
   const [targetMinutes, setTargetMinutes] = useState<number | null>(null)
   const [showApOptions, setShowApOptions] = useState(false)
   const [apQuality, setApQuality] = useState<'draft_720p' | 'standard_1080p' | 'high_1080p'>('standard_1080p')
-  const [apVisual, setApVisual] = useState<'template_only' | 'ai_images'>('template_only')
+  const [apVisual, setApVisual] = useState<'web_evidence_hybrid' | 'web_plus_ai' | 'template_only' | 'ai_images'>('web_evidence_hybrid')
   const [apVoice, setApVoice] = useState<'edge_tts' | 'macos_say' | 'project'>('edge_tts')
   const [apIncludeShorts, setApIncludeShorts] = useState(false)
   const [apBusy, setApBusy] = useState(false)
@@ -42,15 +130,37 @@ export function NewProjectPage({ aiMode = 'OFFLINE', onCreated }: Props) {
   const [topic, setTopic] = useState('')
   const [channelName, setChannelName] = useState('ココロの研究室')
   const [stylePreset, setStylePreset] = useState('psychology_office')
+  const [storyStyle, setStoryStyle] = useState<StoryStyle>('science_explainer')
   const [visualMode, setVisualMode] = useState<'hybrid' | 'stickman' | 'tachie'>('hybrid')
   const [rendererMode, setRendererMode] = useState<'v2_template' | 'v1_canvas'>('v2_template')
   const [styleBible, setStyleBible] = useState('Japanese modern flat anime illustration, crisp clean lineart, warm studio lighting, expressive atmosphere, no embedded text')
   const [aspect, setAspect] = useState<'16:9' | '9:16'>('16:9')
   const [targetSeconds, setTargetSeconds] = useState(180)
   const [dialogueMode, setDialogueMode] = useState<'single' | 'duo'>('single')
+  const [hostCharId, setHostCharId] = useState<string>('char_vtuber_aoi')
+  const [cohostCharId, setCohostCharId] = useState<string>('char_student_hinata')
+  const [pickingSlot, setPickingSlot] = useState<'host' | 'cohost'>('host')
   const [sourceNotes, setSourceNotes] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+
+  const assetUrls = useMemo(() => {
+    const m: Record<string, string> = {}
+    for (const a of assets) m[a.id] = `/api/assets/${a.id}/file`
+    return m
+  }, [assets])
+
+  useEffect(() => {
+    if (characters.length > 0) {
+      if (!characters.some(c => c.id === hostCharId)) {
+        setHostCharId(characters[0].id)
+      }
+      if (!characters.some(c => c.id === cohostCharId)) {
+        const second = characters.find(c => c.id !== characters[0].id) ?? characters[0]
+        setCohostCharId(second.id)
+      }
+    }
+  }, [characters, hostCharId, cohostCharId])
 
   useEffect(() => {
     void api.listChannelPresets().then(r => setPresets(r.presets)).catch(() => { /* ignore */ })
@@ -88,7 +198,10 @@ export function NewProjectPage({ aiMode = 'OFFLINE', onCreated }: Props) {
         seed_idea: seedIdea.trim(),
         aspect: effectiveAspect,
         target_seconds: targetMinutes !== null ? Math.max(15, Math.min(3600, Math.round(targetMinutes * 60))) : null,
+        story_style: storyStyle,
         preset_id: activePresetId,
+        host_character_id: hostCharId || null,
+        cohost_character_id: dialogueMode === 'duo' ? (cohostCharId || null) : null,
         auto_create: autoCreate,
         bypass_cache: bypassCache,
       })
@@ -125,7 +238,10 @@ export function NewProjectPage({ aiMode = 'OFFLINE', onCreated }: Props) {
         seed_idea: seedIdea.trim(),
         aspect: effectiveAspect,
         target_seconds: targetMinutes !== null ? Math.max(15, Math.min(3600, Math.round(targetMinutes * 60))) : null,
+        story_style: storyStyle,
         preset_id: activePresetId,
+        host_character_id: hostCharId || null,
+        cohost_character_id: dialogueMode === 'duo' ? (cohostCharId || null) : null,
         quality: apQuality,
         visual_strategy: apVisual,
         voice_mode: apVoice,
@@ -194,12 +310,15 @@ export function NewProjectPage({ aiMode = 'OFFLINE', onCreated }: Props) {
         topic: topic.trim(),
         channel_name: channelName.trim() || 'My JP Channel',
         style_preset: stylePreset,
+        story_style: storyStyle,
         visual_mode: visualMode,
         renderer_mode: rendererMode,
         style_bible: styleBible,
         aspect,
         target_seconds: targetSeconds,
         source_notes: sourceNotes,
+        host_character_id: hostCharId || null,
+        cohost_character_id: dialogueMode === 'duo' ? (cohostCharId || null) : null,
         speakers,
       })
       onCreated(created.id)
@@ -271,6 +390,28 @@ export function NewProjectPage({ aiMode = 'OFFLINE', onCreated }: Props) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium text-muted-foreground">Chiều sâu kể chuyện:</span>
+          {STORY_STYLES.map(st => {
+            const active = storyStyle === st.id
+            return (
+              <button
+                key={st.id}
+                type="button"
+                title={st.hint}
+                onClick={() => setStoryStyle(st.id)}
+                className={`rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                  active
+                    ? 'border-primary bg-primary/15 text-primary'
+                    : 'border-border bg-background hover:bg-muted'
+                }`}
+              >
+                {st.label}
+              </button>
+            )
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-medium text-muted-foreground">Thời lượng mục tiêu:</span>
           {([null, 1, 3, 8, 15, 30, 45, 60] as (number | null)[]).map(m => {
             const active = targetMinutes === m
@@ -314,6 +455,86 @@ export function NewProjectPage({ aiMode = 'OFFLINE', onCreated }: Props) {
             <span>phút</span>
           </label>
         </div>
+
+        {/* UPFRONT VISUAL CHARACTER CAST PICKER (2.5D STUDIO ROSTER) */}
+        {characters.length > 0 && (
+          <div className="space-y-2.5 rounded-xl border border-border/80 bg-background/75 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                  <Users size={14} className="text-primary" /> Chọn Nhân vật Dẫn chuyện (2.5D Studio):
+                </span>
+                <button
+                  type="button"
+                  onClick={() => { setDialogueMode('single'); setPickingSlot('host') }}
+                  className={`rounded-full border px-2.5 py-0.5 font-medium transition ${
+                    dialogueMode === 'single' ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-background hover:bg-muted'
+                  }`}
+                >
+                  1 MC Dẫn chính
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setDialogueMode('duo'); setPickingSlot('cohost') }}
+                  className={`rounded-full border px-2.5 py-0.5 font-medium transition ${
+                    dialogueMode === 'duo' ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-background hover:bg-muted'
+                  }`}
+                >
+                  2 Nhân vật Đối thoại (掛け合い)
+                </button>
+                {dialogueMode === 'duo' && (
+                  <span className="inline-flex items-center gap-1 rounded-lg bg-muted px-2 py-0.5 text-[11px]">
+                    Đang chọn:
+                    <button
+                      type="button"
+                      onClick={() => setPickingSlot('host')}
+                      className={`rounded px-1.5 py-0.5 font-semibold ${pickingSlot === 'host' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground'}`}
+                    >
+                      MC Chính
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPickingSlot('cohost')}
+                      className={`rounded px-1.5 py-0.5 font-semibold ${pickingSlot === 'cohost' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground'}`}
+                    >
+                      Bạn dẫn
+                    </button>
+                  </span>
+                )}
+              </div>
+              <a
+                href="#characters"
+                className="text-xs font-medium text-primary hover:underline"
+              >
+                + Thiết kế / AI tạo nhân vật riêng →
+              </a>
+            </div>
+            <div className="flex gap-2.5 overflow-x-auto pb-1">
+              {characters.map(ch => {
+                const isHost = ch.id === hostCharId
+                const isCohost = dialogueMode === 'duo' && ch.id === cohostCharId
+                const roleTag = isHost && isCohost ? 'MC + Bạn dẫn' : isHost ? 'MC Chính' : isCohost ? 'Bạn dẫn' : null
+                return (
+                  <MiniAvatarCard
+                    key={ch.id}
+                    character={ch}
+                    assetUrls={assetUrls}
+                    roleTag={roleTag}
+                    selected={isHost || isCohost}
+                    onClick={() => {
+                      if (dialogueMode === 'single' || pickingSlot === 'host') {
+                        setHostCharId(ch.id)
+                        if (dialogueMode === 'duo') setPickingSlot('cohost')
+                      } else {
+                        setCohostCharId(ch.id)
+                      }
+                    }}
+                  />
+                )
+              })}
+            </div>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -375,11 +596,13 @@ export function NewProjectPage({ aiMode = 'OFFLINE', onCreated }: Props) {
               <span className="font-medium">Nguồn hình ảnh</span>
               <select
                 value={apVisual}
-                onChange={e => setApVisual(e.target.value as 'template_only' | 'ai_images')}
+                onChange={e => setApVisual(e.target.value as 'web_evidence_hybrid' | 'web_plus_ai' | 'template_only' | 'ai_images')}
                 className="w-full rounded-lg border border-border bg-background px-2 py-1.5"
               >
-                <option value="template_only">Template 2D/3D + Nhân vật sống (0đ)</option>
-                <option value="ai_images">Kèm Ảnh nền AI (Gemini Image)</option>
+                <option value="web_evidence_hybrid">Tư liệu Ảnh Ví dụ Thực tế 0đ (An toàn Bản quyền) + Infographic</option>
+                <option value="web_plus_ai">Kết hợp Ảnh Tư liệu Thực tế + Ảnh AI Minh họa</option>
+                <option value="template_only">Chỉ Template 2D/3D + Nhân vật sống (Offline 0đ)</option>
+                <option value="ai_images">Chỉ Ảnh nền AI (Gemini Image)</option>
               </select>
             </label>
             <label className="space-y-1">

@@ -11,6 +11,7 @@ from backend.config import get_exports_dir
 from backend.db import (
     create_job,
     create_project,
+    get_custom_character,
     get_job,
     get_project,
     list_jobs,
@@ -28,6 +29,11 @@ from backend.providers.ai_router import resolve_provider_for_role, stage_to_role
 from backend.providers.gemini import GeminiError
 from backend.providers.gemini_image import generate_image_asset
 from backend.scene_schema import Demo
+from backend.services.character_ai_service import (
+    EDGE_VOICE_LABELS,
+    build_speakers_from_cast,
+    make_scene_character_from_custom,
+)
 from backend.services.longform_service import (
     LongformError,
     auto_direct_storyboard,
@@ -41,6 +47,7 @@ from backend.services.render_service import (
     render_thumbnail_png,
 )
 from backend.services.tts_service import TTSError, generate_project_tts, scene_audio_file
+from backend.services.web_media_service import WebMediaError, auto_enrich_project_web_media
 
 
 AUTOPILOT_STEPS: list[tuple[str, str]] = [
@@ -48,8 +55,8 @@ AUTOPILOT_STEPS: list[tuple[str, str]] = [
     ("outline", "2. Sinh Dàn ý chương mục"),
     ("script", "3. Viết Kịch bản song ngữ JP | VI"),
     ("storyboard", "4. Dựng Phân cảnh (Storyboard v2)"),
-    ("auto_direct", "5. Đạo diễn điện ảnh (Chuyển cảnh · Camera · Nhân vật)"),
-    ("visuals", "6. Ảnh nền AI (Tùy chọn)"),
+    ("auto_direct", "5. Đạo diễn điện ảnh v3 (Chống lặp 5 cảnh · Nhịp Micro-Cut)"),
+    ("visuals", "6. Tư liệu Ảnh/Ví dụ Thực tế (An toàn Bản quyền) & Ảnh AI"),
     ("tts", "7. Giọng đọc Nhật & Lip-Sync"),
     ("seo_thumb", "8. SEO YouTube Nhật & Thumbnail 1280×720"),
     ("render", "9. Render MP4 & Publish Kit"),
@@ -83,7 +90,28 @@ def _initial_steps() -> list[dict[str, Any]]:
     ]
 
 
-def _build_speakers_for_mode(dialogue_mode: str, voice_mode: str) -> list[dict[str, Any]]:
+def _build_speakers_for_mode(
+    dialogue_mode: str,
+    voice_mode: str,
+    host_character_id: str | None = None,
+    cohost_character_id: str | None = None,
+) -> list[dict[str, Any]]:
+    if host_character_id or cohost_character_id:
+        return build_speakers_from_cast(
+            host_character_id,
+            cohost_character_id,
+            dialogue_mode="duo" if (cohost_character_id or dialogue_mode == "duo") else "single",
+            voice_mode=voice_mode,
+        )
+    # Default to studio curated cast when seeded in DB
+    default_host = get_custom_character("char_vtuber_aoi")
+    if default_host:
+        return build_speakers_from_cast(
+            "char_vtuber_aoi",
+            "char_student_hinata" if dialogue_mode == "duo" else None,
+            dialogue_mode=dialogue_mode,
+            voice_mode=voice_mode,
+        )
     is_macos = voice_mode == "macos_say"
     speakers: list[dict[str, Any]] = [
         {
@@ -135,8 +163,11 @@ def _apply_voice_mode_to_speakers(project: dict[str, Any], voice_mode: str) -> l
             item["voice_name"] = "Kyoko" if idx == 0 else "Eddy (Japanese (Japan))"
             item["speaker_label"] = "macOS Kyoko (Offline)" if idx == 0 else "macOS Eddy (Offline)"
         else:
-            item["voice_name"] = "ja-JP-KeitaNeural" if idx % 2 == 0 else "ja-JP-NanamiNeural"
-            item["speaker_label"] = "Edge Keita (Nam Nhật)" if idx % 2 == 0 else "Edge Nanami (Nữ Nhật)"
+            cur_v = str(item.get("voice_name") or "")
+            if not cur_v.startswith("ja-JP-"):
+                cur_v = "ja-JP-NanamiNeural" if idx % 2 == 0 else "ja-JP-KeitaNeural"
+            item["voice_name"] = cur_v
+            item["speaker_label"] = EDGE_VOICE_LABELS.get(cur_v, f"Edge Neural ({cur_v})")
         updated.append(item)
     return updated
 
@@ -145,47 +176,87 @@ def _default_storyboard_from_script(project: dict[str, Any]) -> dict[str, Any]:
     script_scenes = list((project.get("script") or {}).get("scenes") or [])
     speakers = project.get("speakers") or [{"id": "main"}]
     first_spk = speakers[0]
-    bgs = ["office", "whiteboard", "meeting", "train", "bedroom_night"]
-    tpls = ["hook_impact", "illustrated_story", "bullet_reveal", "comparison_ng_ok", "quote_study"]
+    bgs = ["office", "cafe_rain", "science_lab", "history_archive", "train", "bedroom_night", "brain_cosmos", "library_study"]
+    tpls = [
+        "hook_impact",
+        "documentary_evidence_card",
+        "mechanism_flow",
+        "visual_example_split",
+        "experiment_versus",
+        "multi_example_grid",
+        "comparison_ng_ok",
+        "study_paper_cutout",
+    ]
     scenes: list[dict[str, Any]] = []
+
+    first_custom = get_custom_character(str(first_spk.get("custom_character_id"))) if first_spk.get("custom_character_id") else None
+    second_custom = (
+        get_custom_character(str(speakers[1].get("custom_character_id")))
+        if len(speakers) >= 2 and speakers[1].get("custom_character_id")
+        else None
+    )
 
     for idx, item in enumerate(script_scenes):
         narration = str(item.get("narration_ja") or "テスト")
         est_sec = max(4, min(14, round(len(narration) / 5.5)))
-        chars: list[dict[str, Any]] = [
-            {
-                "id": first_spk.get("id", "main"),
-                "rig_id": "tachie_v1" if first_spk.get("default_sprite_asset_id") else "anime_chibi",
-                "x": 0.28,
-                "y": 0.66,
-                "scale": 0.95,
-                "motion": "talk",
-                "accessory": "hair",
-                "travel": 0,
-                "emotion": "neutral",
-                "sprite_asset_id": first_spk.get("default_sprite_asset_id"),
-                "speaker_id": first_spk.get("id", "main"),
-                "facing": "right",
-            }
-        ]
-        if len(speakers) >= 2 and item.get("dialogue"):
-            second_spk = speakers[1]
-            chars.append(
+        if first_custom:
+            c0 = make_scene_character_from_custom(
+                first_custom,
+                speaker_id=first_spk.get("id", "main"),
+                x=0.26,
+                y=0.68,
+                facing="right",
+                scale=1.04,
+            )
+            c0["motion"] = "talk"
+            chars: list[dict[str, Any]] = [c0]
+        else:
+            chars = [
                 {
-                    "id": second_spk.get("id", "assistant"),
-                    "rig_id": "tachie_v1" if second_spk.get("default_sprite_asset_id") else "mascot_cat",
-                    "x": 0.72,
-                    "y": 0.66,
-                    "scale": 0.95,
-                    "motion": "nod",
-                    "accessory": "tie",
+                    "id": first_spk.get("id", "main"),
+                    "rig_id": "tachie_v1" if first_spk.get("default_sprite_asset_id") else "vtuber_anime",
+                    "x": 0.26,
+                    "y": 0.68,
+                    "scale": 1.03,
+                    "motion": "talk",
+                    "accessory": "hair",
                     "travel": 0,
                     "emotion": "neutral",
-                    "sprite_asset_id": second_spk.get("default_sprite_asset_id"),
-                    "speaker_id": second_spk.get("id", "assistant"),
-                    "facing": "left",
+                    "sprite_asset_id": first_spk.get("default_sprite_asset_id"),
+                    "speaker_id": first_spk.get("id", "main"),
+                    "facing": "right",
                 }
-            )
+            ]
+        if len(speakers) >= 2 and item.get("dialogue"):
+            second_spk = speakers[1]
+            if second_custom:
+                c1 = make_scene_character_from_custom(
+                    second_custom,
+                    speaker_id=second_spk.get("id", "assistant"),
+                    x=0.74,
+                    y=0.68,
+                    facing="left",
+                    scale=1.04,
+                )
+                c1["motion"] = "nod"
+                chars.append(c1)
+            else:
+                chars.append(
+                    {
+                        "id": second_spk.get("id", "assistant"),
+                        "rig_id": "tachie_v1" if second_spk.get("default_sprite_asset_id") else "sensei_scholar",
+                        "x": 0.74,
+                        "y": 0.68,
+                        "scale": 1.03,
+                        "motion": "nod",
+                        "accessory": "tie",
+                        "travel": 0,
+                        "emotion": "neutral",
+                        "sprite_asset_id": second_spk.get("default_sprite_asset_id"),
+                        "speaker_id": second_spk.get("id", "assistant"),
+                        "facing": "left",
+                    }
+                )
         scenes.append(
             {
                 "scene_id": item["scene_id"],
@@ -268,18 +339,22 @@ def start_autopilot_from_topic(config: dict[str, Any]) -> dict[str, Any]:
         target_seconds = 55 if aspect == "9:16" else 180
 
     voice_mode = str(config.get("voice_mode") or "edge_tts")
+    host_cid = config.get("host_character_id")
+    cohost_cid = config.get("cohost_character_id")
+    init_mode = "duo" if cohost_cid else "single"
     project = create_project(
         {
             "title": f"Autopilot · {(seed_idea or niche)[:48]}",
             "topic": seed_idea or niche,
             "channel_name": "ココロの研究室",
             "style_preset": "psychology_office",
+            "story_style": config.get("story_style") or "science_explainer",
             "visual_mode": "hybrid",
             "renderer_mode": "v2_template",
             "aspect": aspect,
             "target_seconds": target_seconds,
             "source_notes": "",
-            "speakers": _build_speakers_for_mode("single", voice_mode),
+            "speakers": _build_speakers_for_mode(init_mode, voice_mode, host_cid, cohost_cid),
         }
     )
     run_cfg = {
@@ -475,7 +550,10 @@ def _execute_autopilot_job(
             final_target = int(req_target) if req_target is not None else int(idea.get("target_seconds") or 180)
             if req_aspect == "9:16" and req_target is None and final_target > 90:
                 final_target = 55
-            speakers = _build_speakers_for_mode(str(idea.get("dialogue_mode") or "single"), voice_mode)
+            host_cid = cfg.get("host_character_id")
+            cohost_cid = cfg.get("cohost_character_id")
+            effective_dialogue = "duo" if cohost_cid else str(idea.get("dialogue_mode") or "single")
+            speakers = _build_speakers_for_mode(effective_dialogue, voice_mode, host_cid, cohost_cid)
             project = update_project(
                 project_id,
                 {
@@ -483,6 +561,7 @@ def _execute_autopilot_job(
                     "topic": idea["topic"],
                     "channel_name": idea["channel_name"],
                     "style_preset": idea["style_preset"],
+                    "story_style": cfg.get("story_style") or idea.get("story_style") or project.get("story_style", "science_explainer"),
                     "visual_mode": idea["visual_mode"],
                     "renderer_mode": "v2_template",
                     "style_bible": idea["style_bible"],
@@ -598,24 +677,46 @@ def _execute_autopilot_job(
 
         _run_step(4, _step_auto_direct)
 
-        # 6. Visuals (Optional AI Backgrounds)
+        # 6. Visuals (Copyright-Safe Web Evidence Photos / AI Backgrounds / Hybrid)
         def _step_visuals():
             nonlocal project
-            if visual_strategy != "ai_images":
+            if visual_strategy == "template_only":
                 return {"status": "skipped", "detail": "Dùng Template 2D/3D + Nhân vật sống 0đ"}
+
+            allow_sa = bool(cfg.get("allow_share_alike", True))
+            web_enriched = 0
+            if visual_strategy in ("web_evidence_hybrid", "web_plus_ai"):
+                try:
+                    enrich_res = auto_enrich_project_web_media(
+                        project_id,
+                        allow_share_alike=allow_sa,
+                        use_ai_queries=True,
+                    )
+                    project = enrich_res["project"] or project
+                    web_enriched = int(enrich_res.get("enriched_scenes") or 0)
+                except WebMediaError as exc:
+                    warnings.append(f"Săn ảnh tư liệu mạng gặp lỗi nhẹ ({exc}); tiếp tục với Template.")
+
+                if visual_strategy == "web_evidence_hybrid":
+                    return {
+                        "status": "succeeded",
+                        "detail": f"Đã gắn {web_enriched} cảnh ảnh tư liệu thật an toàn bản quyền (Wikimedia/Openverse/Pexels)",
+                    }
+
             project = get_project(project_id) or project
             sb = dict(project.get("storyboard") or {})
             scenes = list(sb.get("scenes") or [])
             gen_count = 0
             for idx, sc in enumerate(scenes):
                 _check_cancel()
-                if sc.get("background_asset_id") or sc.get("video_asset_id"):
+                if sc.get("background_asset_id") or sc.get("video_asset_id") or sc.get("evidence_asset_id"):
                     continue
                 if sc.get("template") in {
                     "chapter_title",
                     "big_stat_counter",
                     "bullet_reveal",
                     "comparison_ng_ok",
+                    "phone_chat_sim",
                     "three_bar_chart",
                     "three_brain_network",
                     "three_data_globe",
@@ -640,9 +741,17 @@ def _execute_autopilot_job(
                     project = update_project(project_id, {"storyboard": sb}) or project
                     gen_count += 1
                 except GeminiError as exc:
-                    warnings.append(f"Bỏ qua ảnh AI từ cảnh {sc['scene_id']} ({exc}); dùng Template đồ họa.")
-                    return {"status": "warning", "detail": f"Tạo {gen_count} ảnh AI, phần còn lại dùng Template"}
-            return {"status": "succeeded", "detail": f"Đã gắn {gen_count} ảnh AI cho Storyboard"}
+                    warnings.append(f"Bỏ qua ảnh AI từ cảnh {sc['scene_id']} ({exc}); dùng tư liệu mạng & Template.")
+                    return {
+                        "status": "warning",
+                        "detail": f"Tư liệu mạng: {web_enriched} cảnh · Ảnh AI: {gen_count} cảnh",
+                    }
+            detail_msg = (
+                f"Tư liệu mạng: {web_enriched} cảnh + Ảnh AI: {gen_count} cảnh"
+                if web_enriched
+                else f"Đã gắn {gen_count} ảnh AI cho Storyboard"
+            )
+            return {"status": "succeeded", "detail": detail_msg}
 
         _run_step(5, _step_visuals)
 

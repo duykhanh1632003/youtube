@@ -246,3 +246,70 @@ Chromium dùng font Nhật của hệ điều hành vì không tìm thấy Noto 
   - `npm --prefix frontend test`: **3 test files, 6/6 Vitest passed**.
   - `npm --prefix frontend run build`: **`tsc --noEmit && vite build` passed**.
   - `node frontend/render.mjs test fixtures/demo_m1.json`: **Passed (T10 deterministic)**.
+
+
+## Nâng cấp v8 — Chiều sâu Khoa học & Đời sống, 24 Bối cảnh Minh họa & AI Custom Character Studio 2.0 (07/12/2026)
+- **Mục tiêu đạt được**:
+  1. **Bộ não Biên kịch 6 Tầng (`backend/prompts.py`, `backend/services/longform_service.py`)**:
+     - Thêm `story_style` (`science_explainer`, `life_psychology`, `book_framework`, `career_finance`, `balanced`) và `scene_intent` (`hook`, `everyday_case`, `mechanism`, `experiment`, `mistake_vs_fix`, `timeline`, `chat_example`, `summary_action`) vào DB & schemas.
+     - Ép cấu trúc 6 tầng (Nghịch lý mở màn → Ví dụ đời thực *あるある* có tên tuổi/giờ giấc → Cơ chế khoa học kèm ẩn dụ → Đối chứng Nhóm A vs Nhóm B → Bẫy NG vs OK → Hành động nhỏ 2 phút) và tự chèn cá tính/câu cửa miệng nhân vật khi viết thoại.
+  2. **24 Bối cảnh Vector Đa lớp & 36+ Icon Khoa học/Đời sống (`renderer/v2/environments.ts`, `renderer/v2/icons.ts`)**:
+     - Thay thế 6 nền gradient chấm bi bằng **24 bối cảnh SVG minh họa đa lớp** có chuyển động theo frame (`science_lab`, `brain_cosmos`, `cafe_rain`, `hospital_clinic`, `space_cosmos`, `library_study`, `university_lecture`, `micro_biology`, `train`, `bedroom_night`, `office`, `izakaya`, `finance_grid`, `tech_datacenter`, ...).
+  3. **7 Layout Infographic & Kể chuyện Mới (`renderer/v2/templates.ts`)**:
+     - Bổ sung `case_story_spotlight`, `mechanism_flow`, `experiment_versus`, `timeline_journey`, `phone_chat_sim`, `scale_meter_gauge`, `anatomy_hotspot`.
+     - Nâng cấp `auto_direct_storyboard` thành **Smart Visual Director v2** tự chọn bối cảnh + template theo ngữ cảnh, tự bù `template_data` và áp dụng luật chống lặp cứng (0 cảnh liền kề trùng template hoặc trùng phông nền).
+  4. **Character Rig v2 & 3 Cơ chế Custom Nhân vật bằng AI (`renderer/v2/characters.ts`, `backend/services/character_ai_service.py`, `CharactersPage.tsx`)**:
+     - Trang phục nghề nghiệp (`lab_coat`, `blazer`, `suit`, `hoodie`, `kimono`, `seifuku`, `astronaut`, ...), 11 đạo cụ cầm tay (`flask`, `coffee`, `pointer`, `book`, `phone`, ...), chi tiết khuôn mặt (`blush`, `freckles`, `beard`, `mustache`) và hỗ trợ `expression_sprites` nhiều sắc thái cho `tachie_v1`.
+     - Mở khóa AI tạo nhân vật cho tất cả `claude`, `agy`, `codex` và `Gemini`: **AI Thiết kế Modular + Persona** (`POST /api/characters/ai-design`), **AI Tự Vẽ SVG Độc bản tách 10 lớp có khớp cử động** (`POST /api/characters/ai-svg-rig` qua `sanitize_svg_fragment`), **AI Chỉnh sửa theo câu lệnh** (`POST /api/characters/{id}/ai-refine`), và **Auto-Cast** (`POST /api/projects/{id}/auto-cast`).
+- **Kiểm chứng sau chỉnh sửa cuối**:
+  - `STUDIO_DATA_DIR="/tmp/studio-test-v8" .venv/bin/python -m pytest -v`: **59/59 passed** (gồm 4 test mới trong `tests/test_v8_story_worlds_characters.py`).
+  - `npm --prefix frontend test`: **3 test files, 6/6 Vitest passed**.
+  - `npm --prefix frontend run build`: **`tsc --noEmit && vite build` passed**.
+  - `node frontend/render.mjs test fixtures/demo_m1.json`: **Passed (T10 deterministic)**.
+  - Kiểm tra trực quan 4 khung hình render thật `720p`: `docs/v8-frames/v8_case_story.png`, `v8_mechanism_ai_svg.png`, `v8_experiment_lab.png`, `v8_phone_chat.png`.
+
+
+## Nâng cấp v9 — Tư liệu Hình ảnh Thực tế An toàn Bản quyền, 5 Template Phim Tài liệu & Director v3 Chống Lặp 5 Cảnh (07/12/2026)
+- **Mục tiêu đạt được**:
+  1. **Copyright-Safe Web Media Hunter (`backend/services/web_media_service.py`, `backend/db.py`, `backend/main.py`)**:
+     - Tích hợp tìm kiếm & tải ảnh tư liệu thực tế 0đ không cần API key từ **Wikimedia Commons** + **Openverse** và mở rộng **Pexels Photos** (khi có `PEXELS_API_KEY`).
+     - Bộ lọc bản quyền 4 lớp (`classify_media_license`, `is_safe_media_url`): chỉ nhận `Public Domain`, `CC0`, `Pexels License`, `CC BY` và `CC BY-SA` (có công tắc tắt ShareAlike khi bật chế độ nghiêm ngặt); chặn tuyệt đối `NC`, `ND`, domain stock có watermark và SSRF nội bộ; chống trùng ảnh (`used_urls`) xuyên suốt dự án.
+     - Tự động gắn nhãn ghi nguồn góc ảnh (`📷 Photo: Author / Wikimedia Commons · CC BY 4.0`) và tự động tổng hợp mục `【参考資料・画像クレジット】` vào `description.ja.txt` + xuất `media_credits.json` trong Publish Kit.
+  2. **5 Template Tư liệu & Ví dụ Thực tế Mới + Intra-Scene Micro-Cuts (`renderer/v2/templates.ts`, `backend/scene_schema.py`, `renderer/types.ts`)**:
+     - Nâng tổng số template lên **30 layouts** với 5 bố cục biên tập kiểu Vox/NHK: `documentary_evidence_card`, `visual_example_split`, `multi_example_grid` (2–3 ảnh thật riêng biệt bật sáng theo nhịp đọc), `study_paper_cutout` (quét bút dạ quang vàng trực tiếp), `photo_story_fullbleed` (tràn màn hình điện ảnh + Lower-Third).
+     - Nhúng ảnh tư liệu thật vào cả `comparison_ng_ok`, `experiment_versus`, `quote_study`, `case_story_spotlight`, kèm **Intra-Scene Micro-Cuts** đổi tiêu cự nhẹ mỗi 3–4 giây theo nhịp phụ đề.
+  3. **Director v3 Chống Lặp Cửa sổ 5 Cảnh & Chế độ Nhân vật Linh hoạt (`backend/services/longform_service.py`, `backend/prompts.py`, `backend/services/autopilot_service.py`)**:
+     - Chặn lặp cả `template` lẫn `background_id` trong cửa sổ trượt **5 cảnh liên tiếp**, giới hạn mỗi template tối đa **15%** thời lượng video.
+     - Tự động phân bổ `character_presence` (~35% `visual_only` ẩn nhân vật nhường trọn khung hình cho tư liệu/3D · ~25% `mini_pip` thu nhỏ góc · ~40% `stage_host` đảo vị trí trái/phải tự nhiên).
+     - Tích hợp chiến lược mặc định mới `web_evidence_hybrid` vào **Autopilot A → Z** và nút 1-Click **`✨ Đạo diễn v3 + Lấy Ảnh Ví dụ Thực tế (0đ)`** + ô tìm ảnh hợp pháp trực tiếp trong `StoryboardEditor.tsx`.
+  4. **Sửa lỗi đen màn khi bấm Phát Preview (`frontend/src/Preview.tsx`, `ThreeStageCanvas.tsx`)**:
+     - Sửa lệch nhịp `requestAnimationFrame` (`frame = -1`), bổ sung lớp Underlay cảnh trước khi chạy transition, và giữ ổn định WebGL context qua `keepMounted`.
+- **Kiểm chứng sau chỉnh sửa cuối**:
+  - `STUDIO_DATA_DIR="/tmp/studio-test-v9" .venv/bin/python -m pytest -v`: **63/63 passed** (gồm 4 test mới trong `tests/test_v9_web_media_director.py`).
+  - `npm --prefix frontend test`: **3 test files, 8/8 Vitest passed**.
+  - `npm --prefix frontend run build`: **`tsc --noEmit && vite build` passed**.
+  - `node frontend/render.mjs test fixtures/demo_m1.json`: **Passed (T10 deterministic)**.
+  - Kiểm tra trực quan 5 khung hình 1080p render thật: `docs/v9-frames/v9_evidence_card.png`, `v9_example_split.png`, `v9_multi_grid.png`, `v9_study_paper.png`, `v9_fullbleed.png`.
+
+
+## Nâng cấp v10 — 2.5D Cel-Shaded Studio Characters (12 Nhân vật), Chọn Nhân vật Trực quan 1-Click, Sân khấu Widescreen 1828px & 8 Stinger Đồ họa + 35 Chuyển cảnh Cinema (07/12/2026)
+- **Mục tiêu đạt được**:
+  1. **2.5D Cel-Shaded Studio Character Art Engine & 12 Nhân vật Tuyển chọn (`renderer/v2/characters.ts`, `backend/db.py`, `backend/scene_schema.py`)**:
+     - Thiết kế lại toàn bộ engine vẽ nhân vật SVG với đổ bóng Cel-Shading đa lớp (`<linearGradient>` / `<radialGradient>` định danh riêng từng nhân vật), cằm/khuôn mặt tỉ lệ Anime/Editorial thanh thoát, cổ có bóng đổ, tai hai bên, mắt Anime đa lớp long lanh mặc định (con ngươi gradient + catchlight kép + lông mi + chân mày biểu cảm), miệng theo âm lượng giọng nói (khoang miệng tối, lưỡi hồng, răng trên; miệng `ω` cho Mascot).
+     - Bổ sung 2 archetype chủ lực mới **`vtuber_anime`** và **`sensei_scholar`**, 8 kiểu tóc tách lớp trước/sau có vệt sáng `angel ring` (`bob`, `wavy_lob`, `long`, `twintails`, `ponytail`, `parted_sensei`, `short`, `spiky`), trang phục may đo đa lớp (`blazer`, `lab_coat`, `cardigan`, `suit`, `hoodie`, `seifuku`, `kimono`, `astronaut`, `apron`), tay áo + bàn tay cầm đạo cụ, đuôi Mascot vẫy theo nhịp và màn hình OLED Equalizer cho `cyber_bot`.
+     - Seed sẵn **12 nhân vật Studio** gắn kèm giọng đọc tiếng Nhật khuyên dùng (`char_vtuber_aoi`, `char_scholar_ren`, `char_chibi_mika`, `char_pro_kenji`, `char_tech_sora`, `char_student_hinata`, `char_doctor_haruka`, `char_history_ryo`, `char_neko_sensei`, `char_shiba_maru`, `char_owl_fukuro`, `char_ai_nova`) và tự bổ sung nhân vật mới vào DB cũ mà không ghi đè nhân vật người dùng đã sửa.
+  2. **Chọn Nhân vật Trực quan Ngay Từ Đầu & Đổi Cast Toàn Video 1-Click (`NewProjectPage.tsx`, `StoryboardEditor.tsx`, `CharactersPage.tsx`, `character_ai_service.py`, `autopilot_service.py`)**:
+     - Thêm thanh chọn **MC Chính (`host_character_id`)** và **Bạn dẫn Đối thoại (`cohost_character_id`)** hiển thị thẻ SVG 2.5D trực tiếp ngay trên `NewProjectPage.tsx`, đồng bộ xuyên suốt vào **Autopilot A → Z**, **AI Autofill** và tạo dự án thủ công.
+     - Thêm API **`POST /api/projects/{id}/apply-cast`** và thanh **`Đổi Nhân vật 2.5D Toàn Video (1-Click)`** ngay đầu `StoryboardEditor.tsx` để đổi nhân vật + giọng đọc cho toàn bộ phân cảnh tức thì.
+  3. **Mở rộng Sân khấu Widescreen 1828px ("Cho nó rộng ra") & 6 Template Toàn cảnh Mới -> Tổng 36 Layouts (`renderer/v2/templates.ts`, `renderer/v2/fx.ts`)**:
+     - Nới rộng khung hiển thị của toàn bộ template từ `1400–1560px` lên **`1810–1828px`** trên khung `1920×1080`, thu gọn header chương & Telop sát mép hợp lý và bố trí nhân vật 2.5D đứng ở góc VTuber/Broadcast hai bên không che nội dung.
+     - Bổ sung 6 template Widescreen mới: `widescreen_map_journey`, `panoramic_data_dashboard`, `split_versus_arena`, `quote_cinematic_portrait`, `step_roadmap_horizontal`, `cinematic_chapter_bumper`.
+  4. **8 Broadcast Graphic Transition Stingers & 35 Chuyển cảnh FFmpeg 9.1 (`renderer/v2/stingers.ts`, `render_service.py`, `Preview.tsx`, `longform_service.py`)**:
+     - Tạo module `renderer/v2/stingers.ts` với 8 hiệu ứng chuyển cảnh đồ họa SVG (`diagonal_shutter`, `split_panels`, `radar_iris`, `neon_scanline`, `tape_flash`, `page_turn_glide`, `zoom_portal`, `chapter_curtain`).
+     - Mở rộng `TransitionType` từ 22 lên **35 chuyển cảnh FFmpeg 9.1** (`hblur`, `coverleft/right`, `revealleft/right`, `vertopen`, `horzopen`, `squeezeh/v`, `hlwind/hrwind`, `fadegrays`, `rectcrop`) kèm mô phỏng mượt trên `Preview.tsx` và tự động biên đạo trong **Director v3.5**.
+- **Kiểm chứng sau chỉnh sửa cuối**:
+  - `STUDIO_DATA_DIR="/tmp/studio-test-v10" .venv/bin/python -m pytest -v`: **66/66 passed** (gồm 3 test mới trong `tests/test_v10_pro_characters_widescreen_stingers.py` có render MP4 1080p thực tế).
+  - `npm --prefix frontend test`: **3 test files, 8/8 Vitest passed**.
+  - `npm --prefix frontend run build`: **`tsc --noEmit && vite build` passed**.
+  - `node frontend/render.mjs test fixtures/demo_m1.json`: **Passed (T10 deterministic)**.
+  - Kiểm tra trực quan 6 khung hình 1080p render thật: `docs/v10-frames/v10_duo_dashboard.png`, `v10_map_atlas.png`, `v10_chapter_bumper.png`, `v10_versus_mascots.png`, `v10_quote_portrait.png`, `v10_roadmap_cast.png`.

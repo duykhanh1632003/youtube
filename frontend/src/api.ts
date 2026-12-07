@@ -21,6 +21,7 @@ import type {
   Stage,
   TtsSpeakerOption,
   WatchlistChannel,
+  WebMediaCandidate,
 } from './studioTypes'
 
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -141,7 +142,10 @@ export const api = {
     seed_idea?: string
     aspect?: '16:9' | '9:16' | null
     target_seconds?: number | null
+    story_style?: string
     preset_id?: string
+    host_character_id?: string | null
+    cohost_character_id?: string | null
     auto_create?: boolean
     bypass_cache?: boolean
   }) =>
@@ -155,9 +159,13 @@ export const api = {
     seed_idea?: string
     aspect?: '16:9' | '9:16' | null
     target_seconds?: number | null
+    story_style?: string
     preset_id?: string
+    host_character_id?: string | null
+    cohost_character_id?: string | null
     quality?: 'draft_720p' | 'standard_1080p' | 'high_1080p'
-    visual_strategy?: 'template_only' | 'ai_images'
+    visual_strategy?: 'web_evidence_hybrid' | 'web_plus_ai' | 'template_only' | 'ai_images'
+    allow_share_alike?: boolean
     voice_mode?: 'edge_tts' | 'macos_say' | 'project'
     include_shorts?: boolean
     bypass_cache?: boolean
@@ -170,7 +178,8 @@ export const api = {
     projectId: string,
     body?: {
       quality?: 'draft_720p' | 'standard_1080p' | 'high_1080p'
-      visual_strategy?: 'template_only' | 'ai_images'
+      visual_strategy?: 'web_evidence_hybrid' | 'web_plus_ai' | 'template_only' | 'ai_images'
+      allow_share_alike?: boolean
       voice_mode?: 'edge_tts' | 'macos_say' | 'project'
       include_shorts?: boolean
       resume?: boolean
@@ -233,6 +242,28 @@ export const api = {
         body: JSON.stringify({ intensity }),
       },
     ),
+  autoEnrichStoryboardMedia: (
+    projectId: string,
+    body?: { allow_share_alike?: boolean; force_refresh?: boolean; run_director_v3?: boolean; use_ai_queries?: boolean },
+  ) =>
+    apiJson<{ project: Project; directed_scenes: number; enriched_scenes: number; imported_assets: number }>(
+      `/api/projects/${projectId}/storyboard/auto-enrich-media`,
+      { method: 'POST', body: JSON.stringify(body ?? {}) },
+    ),
+  searchWebMedia: (body: { query: string; aspect?: '16:9' | '9:16'; limit?: number; allow_share_alike?: boolean }) =>
+    apiJson<{ candidates: WebMediaCandidate[] }>('/api/media/web/search', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  importSceneWebMedia: (
+    projectId: string,
+    sceneId: string,
+    body: WebMediaCandidate & { slot?: 'primary' | 'secondary'; caption_ja?: string; allow_share_alike?: boolean },
+  ) =>
+    apiJson<{ project: Project; asset: AssetItem; cached: boolean }>(
+      `/api/projects/${projectId}/scenes/${sceneId}/import-web-media`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
   runLocalQc: (projectId: string) =>
     apiJson<{ project: Project }>(`/api/projects/${projectId}/qc/local`, { method: 'POST' }),
 
@@ -256,6 +287,38 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ prompt, name }),
     }),
+  aiDesignCharacter: (body: { prompt: string; preferred_archetype?: string; save?: boolean; bypass_cache?: boolean }) =>
+    apiJson<{ name: string; archetype: CustomCharacter['archetype']; config: Record<string, unknown>; character: CustomCharacter | null; model: string }>(
+      '/api/characters/ai-design',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  aiSvgRigCharacter: (body: { prompt: string; name?: string; save?: boolean; bypass_cache?: boolean }) =>
+    apiJson<{ name: string; archetype: CustomCharacter['archetype']; config: Record<string, unknown>; character: CustomCharacter | null; model: string }>(
+      '/api/characters/ai-svg-rig',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  aiRefineCharacter: (charId: string, instruction: string) =>
+    apiJson<{ character: CustomCharacter; model: string }>(
+      `/api/characters/${charId}/ai-refine`,
+      { method: 'POST', body: JSON.stringify({ instruction }) },
+    ),
+  autoCastProject: (projectId: string) =>
+    apiJson<{ project_id: string; cast: CustomCharacter[]; model: string }>(
+      `/api/projects/${projectId}/auto-cast`,
+      { method: 'POST' },
+    ),
+  applyProjectCast: (
+    projectId: string,
+    body: {
+      host_character_id: string
+      cohost_character_id?: string | null
+      voice_mode?: 'edge_tts' | 'macos_say'
+    },
+  ) =>
+    apiJson<{ project: Project; host: CustomCharacter; cohost: CustomCharacter | null; updated_scenes: number }>(
+      `/api/projects/${projectId}/apply-cast`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
 
   // AI Video Generation & Pexels B-roll
   generateSceneVideo: (

@@ -53,7 +53,7 @@ function room(ctx: Canvas, night: boolean) {
   box(ctx, 1428, 118, 9, 384, gray, 0)
 }
 
-const backgrounds: Record<Background, Painter> = {
+const backgrounds: Partial<Record<Background, Painter>> = {
   bedroom_night: ctx => room(ctx, true),
   office: ctx => {
     room(ctx, false)

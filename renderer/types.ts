@@ -6,7 +6,12 @@ export type CharacterExit = 'none' | 'fade_out' | 'slide_left' | 'slide_right' |
 export type CharacterAura = 'none' | 'sweat' | 'bulb' | 'sparkle' | 'anger' | 'question' | 'heart'
 export type CameraShot = 'auto' | 'wide' | 'medium' | 'closeup_left' | 'closeup_right' | 'kenburns_drift' | 'impact_punch' | 'spotlight_speaker'
 export type Emotion = 'neutral' | 'happy' | 'worried' | 'angry' | 'surprised' | 'thinking' | 'serious'
-export type Background = 'bedroom_night' | 'office' | 'whiteboard' | 'meeting' | 'train' | 'izakaya'
+export type Background =
+  | 'bedroom_night' | 'office' | 'whiteboard' | 'meeting' | 'train' | 'izakaya'
+  | 'cafe_rain' | 'home_living' | 'kitchen_morning' | 'konbini_night' | 'city_crosswalk' | 'park_sunset'
+  | 'gym_health' | 'science_lab' | 'brain_cosmos' | 'hospital_clinic' | 'university_lecture'
+  | 'library_study' | 'space_cosmos' | 'micro_biology' | 'tech_datacenter' | 'finance_grid'
+  | 'history_archive' | 'debate_stage'
 export type Prop = 'bed' | 'alarm_clock' | 'thought_bubble' | 'laptop' | 'phone' | 'documents' | 'coffee' | 'brain' | 'bulb' | 'question' | 'arrow' | 'chart' | 'experiment'
 
 export type TemplateId =
@@ -28,6 +33,49 @@ export type TemplateId =
   | 'three_kinetic_stage'
   | 'three_glb_showcase'
   | 'custom_code_scene'
+  | 'case_story_spotlight'
+  | 'mechanism_flow'
+  | 'experiment_versus'
+  | 'timeline_journey'
+  | 'phone_chat_sim'
+  | 'scale_meter_gauge'
+  | 'anatomy_hotspot'
+  | 'documentary_evidence_card'
+  | 'visual_example_split'
+  | 'multi_example_grid'
+  | 'study_paper_cutout'
+  | 'photo_story_fullbleed'
+  | 'widescreen_map_journey'
+  | 'cinematic_chapter_bumper'
+  | 'panoramic_data_dashboard'
+  | 'split_versus_arena'
+  | 'quote_cinematic_portrait'
+  | 'step_roadmap_horizontal'
+
+export type CharacterPresence = 'auto' | 'stage_host' | 'mini_pip' | 'visual_only'
+
+export type StingerType =
+  | 'none'
+  | 'auto'
+  | 'diagonal_shutter'
+  | 'radar_iris'
+  | 'split_panels'
+  | 'tape_flash'
+  | 'neon_scanline'
+  | 'page_turn_glide'
+  | 'zoom_portal'
+  | 'chapter_curtain'
+
+export type SceneIntent =
+  | 'auto'
+  | 'hook'
+  | 'everyday_case'
+  | 'mechanism'
+  | 'experiment'
+  | 'mistake_vs_fix'
+  | 'timeline'
+  | 'chat_example'
+  | 'summary_action'
 
 export type CustomCodeMode = 'html' | 'three'
 
@@ -38,6 +86,8 @@ export type TransitionType =
   | 'slideleft' | 'slideright'
   | 'wipeleft' | 'wiperight' | 'wipeup' | 'wipedown'
   | 'zoomin' | 'circleopen' | 'circlecrop' | 'radial' | 'diagtl' | 'pixelize' | 'hlslice'
+  | 'hblur' | 'coverleft' | 'coverright' | 'revealleft' | 'revealright'
+  | 'vertopen' | 'horzopen' | 'squeezeh' | 'squeezev' | 'hlwind' | 'hrwind' | 'fadegrays' | 'rectcrop'
 export type FxTag = 'shuchusen' | 'sparkle' | 'rain' | 'bokeh' | 'shake' | 'vignette'
 export type ReactionBadge = 'none' | 'bang' | 'question' | 'bulb' | 'sweat' | 'fire'
 export type SfxPreset = 'none' | 'pop' | 'whoosh' | 'chime' | 'impact' | 'buzzer' | 'sparkle'
@@ -57,10 +107,13 @@ export type RigId =
   | 'stickman_v1'
   | 'tachie_v1'
   | 'anime_chibi'
+  | 'vtuber_anime'
+  | 'sensei_scholar'
   | 'mascot_cat'
   | 'business_flat'
   | 'cyber_bot'
   | 'custom_avatar'
+  | 'ai_svg_rig'
 
 export interface Character extends Placement {
   rig_id: RigId
@@ -71,6 +124,7 @@ export interface Character extends Placement {
   sprite_asset_id?: string | null
   blink_asset_id?: string | null
   mouth_open_asset_id?: string | null
+  expression_sprites?: Record<string, string> | null
   custom_character_id?: string | null
   avatar_config?: Record<string, unknown> | null
   speaker_id?: string | null
@@ -170,6 +224,15 @@ export interface Scene {
   custom_code?: string | null
   camera_shot?: CameraShot
   bgm_asset_id?: string | null
+  scene_intent?: SceneIntent
+  evidence_asset_id?: string | null
+  secondary_asset_ids?: string[]
+  evidence_caption_ja?: string | null
+  evidence_credit?: string | null
+  media_query_en?: string | null
+  secondary_media_queries_en?: string[]
+  character_presence?: CharacterPresence
+  transition_stinger?: StingerType
 }
 
 export interface Demo {

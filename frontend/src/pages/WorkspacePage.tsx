@@ -406,7 +406,7 @@ export function WorkspacePage({ projectId, aiMode, assets, characters = [], onAs
     try {
       const res = await api.runProjectAutopilot(project.id, {
         quality: exportQuality,
-        visual_strategy: 'template_only',
+        visual_strategy: 'web_evidence_hybrid',
         voice_mode: 'edge_tts',
         resume: true,
       })

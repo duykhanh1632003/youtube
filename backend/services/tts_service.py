@@ -732,9 +732,12 @@ def generate_credits_text(project: dict[str, Any]) -> str:
     if project.get("bgm_asset_id"):
         referenced_ids.add(project["bgm_asset_id"])
     for scene in sb.get("scenes") or []:
-        for key in ("background_asset_id", "sfx_asset_id", "audio_asset_id", "video_asset_id"):
+        for key in ("background_asset_id", "evidence_asset_id", "sfx_asset_id", "audio_asset_id", "video_asset_id"):
             if scene.get(key):
                 referenced_ids.add(scene[key])
+        for sec_id in scene.get("secondary_asset_ids") or []:
+            if sec_id:
+                referenced_ids.add(sec_id)
         for ch in scene.get("characters") or []:
             if ch.get("sprite_asset_id"):
                 referenced_ids.add(ch["sprite_asset_id"])
@@ -745,7 +748,8 @@ def generate_credits_text(project: dict[str, Any]) -> str:
         if asset:
             credit = asset.get("credit") or asset.get("name")
             lic = asset.get("license") or "user-owned"
-            asset_lines.append(f"- [{asset['kind']}] {asset['name']}: {credit} ({lic})")
+            src = f" — {asset['source_url']}" if asset.get("source_url") else ""
+            asset_lines.append(f"- [{asset['kind']}] {asset['name']}: {credit} ({lic}){src}")
     lines.extend(asset_lines or ["- Built-in procedural / v2 template assets (original)"])
 
     if project.get("source_notes"):

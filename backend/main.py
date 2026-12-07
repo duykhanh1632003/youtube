@@ -88,7 +88,22 @@ from backend.services.autopilot_service import (
     enqueue_project_autopilot,
     start_autopilot_from_topic,
 )
+from backend.services.character_ai_service import (
+    CharacterAiError,
+    apply_cast_to_project,
+    auto_cast_characters_for_project,
+    build_speakers_from_cast,
+    design_character_with_ai,
+    generate_svg_rig_character_with_ai,
+    refine_character_with_ai,
+)
 from backend.services.code_scene_service import CodeSceneError, generate_custom_scene_code
+from backend.services.web_media_service import (
+    WebMediaError,
+    auto_enrich_project_web_media,
+    import_web_media_asset,
+    search_web_media,
+)
 from backend.services.longform_service import (
     LongformError,
     auto_direct_storyboard,
@@ -356,7 +371,17 @@ def api_list_custom_characters():
 class CustomCharacterRequest(BaseModel):
     id: str | None = Field(default=None, max_length=64)
     name: str = Field(min_length=1, max_length=80)
-    archetype: Literal["anime_chibi", "mascot_cat", "business_flat", "cyber_bot", "stickman_v1", "tachie_v1"] = "anime_chibi"
+    archetype: Literal[
+        "vtuber_anime",
+        "sensei_scholar",
+        "anime_chibi",
+        "mascot_cat",
+        "business_flat",
+        "cyber_bot",
+        "stickman_v1",
+        "tachie_v1",
+        "ai_svg_rig",
+    ] = "vtuber_anime"
     config: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -392,6 +417,91 @@ def api_generate_character_portrait(body: CharacterPortraitRequest):
             name=body.name,
         )
     except GeminiError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+class CharacterAiDesignRequest(BaseModel):
+    prompt: str = Field(min_length=3, max_length=800)
+    preferred_archetype: str = Field(default="auto", max_length=40)
+    save: bool = False
+    bypass_cache: bool = False
+
+
+class CharacterSvgRigRequest(BaseModel):
+    prompt: str = Field(min_length=3, max_length=800)
+    name: str = Field(default="", max_length=80)
+    save: bool = False
+    bypass_cache: bool = False
+
+
+class CharacterRefineRequest(BaseModel):
+    instruction: str = Field(min_length=2, max_length=600)
+
+
+@app.post("/api/characters/ai-design")
+def api_ai_design_character(body: CharacterAiDesignRequest):
+    try:
+        return design_character_with_ai(
+            prompt=body.prompt,
+            preferred_archetype=body.preferred_archetype,
+            save=body.save,
+            bypass_cache=body.bypass_cache,
+        )
+    except CharacterAiError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.post("/api/characters/ai-svg-rig")
+def api_ai_svg_rig_character(body: CharacterSvgRigRequest):
+    try:
+        return generate_svg_rig_character_with_ai(
+            prompt=body.prompt,
+            name=body.name,
+            save=body.save,
+            bypass_cache=body.bypass_cache,
+        )
+    except CharacterAiError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.post("/api/characters/{char_id}/ai-refine")
+def api_ai_refine_character(char_id: str, body: CharacterRefineRequest):
+    _check_id(char_id, "char_id")
+    try:
+        return refine_character_with_ai(char_id=char_id, instruction=body.instruction)
+    except CharacterAiError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/auto-cast")
+def api_auto_cast_project(project_id: str):
+    _require_project(project_id)
+    try:
+        return auto_cast_characters_for_project(project_id)
+    except CharacterAiError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+class ApplyCastRequest(BaseModel):
+    host_character_id: str = Field(min_length=1, max_length=64)
+    cohost_character_id: str | None = Field(default=None, max_length=64)
+    voice_mode: Literal["edge_tts", "macos_say"] = "edge_tts"
+
+
+@app.post("/api/projects/{project_id}/apply-cast")
+def api_apply_project_cast(project_id: str, body: ApplyCastRequest):
+    _require_project(project_id)
+    _check_id(body.host_character_id, "host_character_id")
+    if body.cohost_character_id:
+        _check_id(body.cohost_character_id, "cohost_character_id")
+    try:
+        return apply_cast_to_project(
+            project_id,
+            host_character_id=body.host_character_id,
+            cohost_character_id=body.cohost_character_id,
+            voice_mode=body.voice_mode,
+        )
+    except CharacterAiError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
@@ -623,7 +733,16 @@ def api_list_projects():
 
 @app.post("/api/projects")
 def api_create_project(body: ProjectCreate):
-    return create_project(body.model_dump())
+    payload = body.model_dump()
+    host_cid = payload.pop("host_character_id", None)
+    cohost_cid = payload.pop("cohost_character_id", None)
+    if host_cid or cohost_cid:
+        payload["speakers"] = build_speakers_from_cast(
+            host_cid,
+            cohost_cid,
+            dialogue_mode="duo" if cohost_cid else "single",
+        )
+    return create_project(payload)
 
 
 @app.post("/api/projects/demo")
@@ -636,7 +755,10 @@ class ProjectAutofillRequest(BaseModel):
     seed_idea: str = Field(default="", max_length=400)
     aspect: Literal["16:9", "9:16"] | None = None
     target_seconds: int | None = Field(default=None, ge=15, le=3600)
+    story_style: Literal["science_explainer", "life_psychology", "book_framework", "career_finance", "balanced"] | None = None
     preset_id: str = Field(default="", max_length=60)
+    host_character_id: str | None = Field(default=None, max_length=64)
+    cohost_character_id: str | None = Field(default=None, max_length=64)
     auto_create: bool = False
     bypass_cache: bool = False
 
@@ -692,6 +814,8 @@ def api_ai_autofill_project(body: ProjectAutofillRequest):
     idea = dict(res["data"])
     if body.target_seconds is not None:
         idea["target_seconds"] = int(body.target_seconds)
+    if body.story_style:
+        idea["story_style"] = body.story_style
     if body.aspect:
         idea["aspect"] = body.aspect
         if body.aspect == "9:16" and body.target_seconds is None and int(idea.get("target_seconds", 180)) > 90:
@@ -699,42 +823,24 @@ def api_ai_autofill_project(body: ProjectAutofillRequest):
 
     created_project = None
     if body.auto_create:
-        speakers = [
-            {
-                "id": "main",
-                "name": "ケンジ",
-                "role": "host" if idea.get("dialogue_mode") == "duo" else "narrator",
-                "engine": "edge_tts",
-                "style_id": 3,
-                "voice_name": "ja-JP-KeitaNeural",
-                "speaker_label": "Edge Keita (Nam Nhật)",
-                "speed": 1.0,
-                "pitch": 0.0,
-                "intonation": 1.0,
-                "volume": 1.0,
-            }
-        ]
-        if idea.get("dialogue_mode") == "duo":
-            speakers.append(
-                {
-                    "id": "assistant",
-                    "name": "ミサキ",
-                    "role": "assistant",
-                    "engine": "edge_tts",
-                    "style_id": 2,
-                    "voice_name": "ja-JP-NanamiNeural",
-                    "speaker_label": "Edge Nanami (Nữ Nhật)",
-                    "speed": 1.0,
-                    "pitch": 0.0,
-                    "intonation": 1.0,
-                    "volume": 1.0,
-                }
+        if body.host_character_id or body.cohost_character_id:
+            speakers = build_speakers_from_cast(
+                body.host_character_id,
+                body.cohost_character_id,
+                dialogue_mode="duo" if body.cohost_character_id else str(idea.get("dialogue_mode") or "single"),
+            )
+        else:
+            speakers = build_speakers_from_cast(
+                "char_vtuber_aoi",
+                "char_student_hinata" if idea.get("dialogue_mode") == "duo" else None,
+                dialogue_mode=str(idea.get("dialogue_mode") or "single"),
             )
         proj_payload = ProjectCreate(
             title=idea["title"],
             topic=idea["topic"],
             channel_name=idea["channel_name"],
             style_preset=idea["style_preset"],
+            story_style=idea.get("story_style", "science_explainer"),
             visual_mode=idea["visual_mode"],
             renderer_mode=idea["renderer_mode"],
             style_bible=idea["style_bible"],
@@ -762,9 +868,13 @@ class AutopilotStartRequest(BaseModel):
     seed_idea: str = Field(default="", max_length=400)
     aspect: Literal["16:9", "9:16"] | None = None
     target_seconds: int | None = Field(default=None, ge=15, le=3600)
+    story_style: Literal["science_explainer", "life_psychology", "book_framework", "career_finance", "balanced"] = "science_explainer"
     preset_id: str = Field(default="", max_length=60)
+    host_character_id: str | None = Field(default=None, max_length=64)
+    cohost_character_id: str | None = Field(default=None, max_length=64)
     quality: Literal["draft_720p", "standard_1080p", "high_1080p"] = "standard_1080p"
-    visual_strategy: Literal["template_only", "ai_images"] = "template_only"
+    visual_strategy: Literal["web_evidence_hybrid", "web_plus_ai", "template_only", "ai_images"] = "template_only"
+    allow_share_alike: bool = True
     voice_mode: Literal["edge_tts", "macos_say", "project"] = "edge_tts"
     include_shorts: bool = False
     bypass_cache: bool = False
@@ -772,7 +882,8 @@ class AutopilotStartRequest(BaseModel):
 
 class AutopilotResumeRequest(BaseModel):
     quality: Literal["draft_720p", "standard_1080p", "high_1080p"] = "standard_1080p"
-    visual_strategy: Literal["template_only", "ai_images"] = "template_only"
+    visual_strategy: Literal["web_evidence_hybrid", "web_plus_ai", "template_only", "ai_images"] = "template_only"
+    allow_share_alike: bool = True
     voice_mode: Literal["edge_tts", "macos_say", "project"] = "edge_tts"
     include_shorts: bool = False
     resume: bool = True
@@ -1195,6 +1306,111 @@ def api_import_stock_video(project_id: str, scene_id: str, body: ImportStockVide
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
+class WebMediaSearchRequest(BaseModel):
+    query: str = Field(min_length=2, max_length=200)
+    aspect: Literal["16:9", "9:16"] = "16:9"
+    limit: int = Field(default=8, ge=1, le=20)
+    allow_share_alike: bool = True
+
+
+@app.post("/api/media/web/search")
+def api_search_web_media(body: WebMediaSearchRequest):
+    return {
+        "candidates": search_web_media(
+            body.query,
+            limit=body.limit,
+            allow_share_alike=body.allow_share_alike,
+            aspect=body.aspect,
+        )
+    }
+
+
+class ImportWebMediaRequest(BaseModel):
+    provider: Literal["wikimedia", "openverse", "pexels"] = "wikimedia"
+    source_id: str = Field(default="", max_length=120)
+    title: str = Field(default="Web Evidence", max_length=160)
+    thumbnail_url: str = Field(default="", max_length=1000)
+    download_url: str = Field(min_length=8, max_length=1000)
+    page_url: str = Field(default="", max_length=1000)
+    author: str = Field(default="", max_length=120)
+    license_code: str = Field(min_length=2, max_length=80)
+    license_url: str = Field(default="", max_length=300)
+    attribution_required: bool = False
+    allow_share_alike: bool = True
+    slot: Literal["primary", "secondary"] = "primary"
+    caption_ja: str = Field(default="", max_length=240)
+
+
+@app.post("/api/projects/{project_id}/scenes/{scene_id}/import-web-media")
+def api_import_scene_web_media(project_id: str, scene_id: str, body: ImportWebMediaRequest):
+    project = _require_project(project_id)
+    _check_id(scene_id, "scene_id")
+    storyboard = project.get("storyboard")
+    if not storyboard or not storyboard.get("scenes"):
+        raise HTTPException(status_code=400, detail="Dự án chưa có Storyboard.")
+
+    try:
+        imp = import_web_media_asset(body.model_dump(), allow_share_alike=body.allow_share_alike)
+    except WebMediaError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    asset = imp["asset"]
+    sb = Demo.model_validate(storyboard).model_dump()
+    found = False
+    for sc in sb["scenes"]:
+        if sc["scene_id"] == scene_id:
+            found = True
+            if body.slot == "secondary":
+                sec = [aid for aid in (sc.get("secondary_asset_ids") or []) if aid != asset["id"]]
+                sec.append(asset["id"])
+                sc["secondary_asset_ids"] = sec[:6]
+            else:
+                sc["evidence_asset_id"] = asset["id"]
+                sc["evidence_credit"] = str(asset.get("credit") or "")[:220]
+                if body.caption_ja.strip():
+                    sc["evidence_caption_ja"] = body.caption_ja.strip()[:240]
+                elif not sc.get("evidence_caption_ja"):
+                    sc["evidence_caption_ja"] = (sc.get("title_ja") or asset.get("name") or "")[:120]
+            break
+
+    if not found:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy cảnh {scene_id}.")
+    updated = update_project(project_id, {"storyboard": Demo.model_validate(sb).model_dump()})
+    return {"project": updated, "asset": asset, "cached": imp["cached"]}
+
+
+class AutoEnrichMediaRequest(BaseModel):
+    allow_share_alike: bool = True
+    force_refresh: bool = False
+    run_director_v3: bool = True
+    use_ai_queries: bool = True
+
+
+@app.post("/api/projects/{project_id}/storyboard/auto-enrich-media")
+def api_auto_enrich_storyboard_media(project_id: str, body: AutoEnrichMediaRequest | None = None):
+    _require_project(project_id)
+    req = body or AutoEnrichMediaRequest()
+    directed_scenes = 0
+    try:
+        if req.run_director_v3:
+            dres = auto_direct_storyboard(project_id, intensity="cinematic")
+            directed_scenes = int(dres.get("updated_scenes") or 0)
+        mres = auto_enrich_project_web_media(
+            project_id,
+            allow_share_alike=req.allow_share_alike,
+            force_refresh=req.force_refresh,
+            use_ai_queries=req.use_ai_queries,
+        )
+        return {
+            "project": mres["project"],
+            "directed_scenes": directed_scenes,
+            "enriched_scenes": mres["enriched_scenes"],
+            "imported_assets": mres["imported_assets"],
+        }
+    except (LongformError, WebMediaError) as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
 @app.post("/api/projects/{project_id}/qc/local")
 def api_local_qc(project_id: str):
     project = _require_project(project_id)
@@ -1569,7 +1785,7 @@ def api_materialize_remotion_workspace(project_id: str, body: RemotionWorkspaceR
 
 
 @app.get("/api/projects/{project_id}/exports/{job_id}/{filename}")
-def api_download_export_file(project_id: str, job_id: str, filename: str):
+def api_download_export_file(project_id: str, job_id: str, filename: str, download: bool = False):
     _require_project(project_id)
     _check_id(job_id, "job_id")
     if "/" in filename or "\\" in filename or ".." in filename:
@@ -1577,6 +1793,9 @@ def api_download_export_file(project_id: str, job_id: str, filename: str):
     target = get_exports_dir() / project_id / "exports" / job_id / filename
     if not target.is_file():
         raise HTTPException(status_code=404, detail="Không tìm thấy file xuất.")
+    inline_exts = {".mp4", ".webm", ".mov", ".png", ".jpg", ".jpeg", ".webp", ".wav", ".mp3"}
+    if not download and target.suffix.lower() in inline_exts:
+        return FileResponse(target, filename=filename, content_disposition_type="inline")
     return FileResponse(target, filename=filename)
 
 

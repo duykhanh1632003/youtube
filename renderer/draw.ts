@@ -51,10 +51,10 @@ export function drawScene(
       if (isVertical) {
         ctx.save()
         ctx.scale(vw / 1920, vh / 1080)
-        assets.backgrounds[scene.background_id](ctx, progress)
+        ;(assets.backgrounds[scene.background_id] ?? assets.backgrounds.office!)(ctx, progress)
         ctx.restore()
       } else {
-        assets.backgrounds[scene.background_id](ctx, progress)
+        ;(assets.backgrounds[scene.background_id] ?? assets.backgrounds.office!)(ctx, progress)
       }
       if ((scene.background_dim ?? 0) > 0) {
         ctx.fillStyle = `rgba(10, 14, 24, ${scene.background_dim})`

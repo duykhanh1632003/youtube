@@ -39,6 +39,10 @@ class ScriptSceneItem(BaseModel):
     narration_vi: str = Field(default="", max_length=1600)
     dialogue: list[DialogueLine] = Field(default_factory=list, max_length=24)
     visual_note: str = Field(default="", max_length=400)
+    scene_intent: str = Field(default="auto", max_length=40)
+    media_query_en: str = Field(default="", max_length=240)
+    secondary_media_queries_en: list[str] = Field(default_factory=list, max_length=4)
+    evidence_caption_ja: str = Field(default="", max_length=240)
     source_ids: list[str] = Field(default_factory=list, max_length=20)
 
 
@@ -101,6 +105,10 @@ class SpeakerProfile(BaseModel):
     intonation: float = Field(default=1.0, ge=0.0, le=2.0)
     volume: float = Field(default=1.0, ge=0.0, le=2.0)
     default_sprite_asset_id: AssetId | None = None
+    custom_character_id: AssetId | None = None
+
+
+StoryStyle = Literal["science_explainer", "life_psychology", "book_framework", "career_finance", "balanced"]
 
 
 class ProjectCreate(BaseModel):
@@ -108,6 +116,7 @@ class ProjectCreate(BaseModel):
     topic: str = Field(min_length=1, max_length=1200)
     channel_name: str = Field(default="ココロの研究室", max_length=80)
     style_preset: str = Field(default="psychology_office", max_length=60)
+    story_style: StoryStyle = "science_explainer"
     visual_mode: Literal["stickman", "tachie", "hybrid"] = "hybrid"
     renderer_mode: Literal["v1_canvas", "v2_template"] = "v2_template"
     style_bible: str = Field(
@@ -119,6 +128,8 @@ class ProjectCreate(BaseModel):
     source_notes: str = Field(default="", max_length=10000)
     palette: Palette = Field(default_factory=Palette)
     speakers: list[SpeakerProfile] = Field(default_factory=lambda: [SpeakerProfile()])
+    host_character_id: AssetId | None = None
+    cohost_character_id: AssetId | None = None
 
 
 class ProjectUpdate(BaseModel):
@@ -126,6 +137,7 @@ class ProjectUpdate(BaseModel):
     topic: str | None = Field(default=None, min_length=1, max_length=1200)
     channel_name: str | None = Field(default=None, max_length=80)
     style_preset: str | None = Field(default=None, max_length=60)
+    story_style: StoryStyle | None = None
     visual_mode: Literal["stickman", "tachie", "hybrid"] | None = None
     renderer_mode: Literal["v1_canvas", "v2_template"] | None = None
     style_bible: str | None = Field(default=None, max_length=1000)
@@ -241,6 +253,7 @@ class ProjectIdeaSchema(BaseModel):
     topic: str = Field(min_length=10, max_length=1500)
     channel_name: str = Field(min_length=1, max_length=80)
     style_preset: Literal["psychology_office", "science_weather", "storytelling", "tech_business", "custom"] = "custom"
+    story_style: StoryStyle = "science_explainer"
     visual_mode: Literal["hybrid", "stickman", "tachie"] = "hybrid"
     renderer_mode: Literal["v2_template", "v1_canvas"] = "v2_template"
     aspect: Literal["16:9", "9:16"] = "16:9"

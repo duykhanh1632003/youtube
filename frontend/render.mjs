@@ -13,7 +13,7 @@ const mode = args[0]
 const inputPath = args[1]
 assert(
   ['test', 'render', 'thumbnail', 'render-v2', 'thumbnail-v2', 'render-worker-v2'].includes(mode)
-    && (mode === 'render-worker-v2' || inputPath),
+  && (mode === 'render-worker-v2' || inputPath),
   'Cách dùng: node render.mjs <test|render|thumbnail|render-v2|thumbnail-v2|render-worker-v2> [input.json] [output.png]',
 )
 
@@ -195,7 +195,7 @@ try {
       const js = await readFile(new URL(`./node_modules/three/examples/jsm/${rel}`, import.meta.url), 'utf8')
       return route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: js })
     }
-    if (!/^\/(browser|assets|clock|draw|fonts|motion|rig|types|v2\/(stage|templates|thumbnail|fx|easing|characters)|v3_3d\/engine)$/.test(url.pathname)) {
+    if (!/^\/(browser|assets|clock|draw|fonts|motion|rig|types|v2\/(stage|templates|thumbnail|fx|easing|characters|environments|icons|stingers)|v3_3d\/engine)$/.test(url.pathname)) {
       return route.abort()
     }
     const source = await readFile(new URL(`../renderer${url.pathname}.ts`, import.meta.url), 'utf8')

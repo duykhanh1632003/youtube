@@ -44,6 +44,8 @@ VALID_XFADE_TRANSITIONS: set[str] = {
     "slideleft", "slideright",
     "wipeleft", "wiperight", "wipeup", "wipedown",
     "zoomin", "circleopen", "circlecrop", "radial", "diagtl", "pixelize", "hlslice",
+    "hblur", "coverleft", "coverright", "revealleft", "revealright",
+    "vertopen", "horzopen", "squeezeh", "squeezev", "hlwind", "hrwind", "fadegrays", "rectcrop",
 }
 
 
@@ -143,13 +145,19 @@ def _hydrate_custom_characters(scenes: list[dict[str, Any]]) -> list[dict[str, A
 def _collect_asset_manifest(scenes: list[dict[str, Any]], extra_ids: list[str] | None = None) -> tuple[dict[str, str], dict[str, str]]:
     ids: set[str] = set(extra_ids or [])
     for scene in scenes:
-        for k in ("background_asset_id", "video_asset_id", "model_asset_id"):
+        for k in ("background_asset_id", "video_asset_id", "model_asset_id", "evidence_asset_id"):
             if scene.get(k):
                 ids.add(scene[k])
+        for sec_id in scene.get("secondary_asset_ids") or []:
+            if sec_id:
+                ids.add(sec_id)
         for ch in scene.get("characters") or []:
             for ck in ("sprite_asset_id", "blink_asset_id", "mouth_open_asset_id"):
                 if ch.get(ck):
                     ids.add(ch[ck])
+            for expr_id in (ch.get("expression_sprites") or {}).values():
+                if expr_id:
+                    ids.add(expr_id)
     paths: dict[str, str] = {}
     hashes: dict[str, str] = {}
     for aid in sorted(ids):
@@ -180,15 +188,21 @@ def _scene_cache_key(
     renderer_hash: str,
 ) -> str:
     used_assets: dict[str, str] = {}
-    for k in ("background_asset_id", "video_asset_id", "model_asset_id"):
+    for k in ("background_asset_id", "video_asset_id", "model_asset_id", "evidence_asset_id"):
         aid = scene.get(k)
         if aid and aid in asset_hashes:
             used_assets[aid] = asset_hashes[aid]
+    for sec_id in scene.get("secondary_asset_ids") or []:
+        if sec_id and sec_id in asset_hashes:
+            used_assets[sec_id] = asset_hashes[sec_id]
     for ch in scene.get("characters") or []:
         for ck in ("sprite_asset_id", "blink_asset_id", "mouth_open_asset_id"):
             sid = ch.get(ck)
             if sid and sid in asset_hashes:
                 used_assets[sid] = asset_hashes[sid]
+        for expr_id in (ch.get("expression_sprites") or {}).values():
+            if expr_id and expr_id in asset_hashes:
+                used_assets[expr_id] = asset_hashes[expr_id]
 
     payload = json.dumps(
         {
@@ -1316,7 +1330,59 @@ def _execute_render_job(job_id: str, options: dict[str, Any]) -> None:
         desc_parts.append("\n--- Chapters ---\n" + "\n".join(chapters))
         if project.get("source_notes"):
             desc_parts.append("\n--- References ---\n" + project["source_notes"])
+
+        # Collect copyright attribution ledger for web media & external assets
+        media_credits_ledger: list[dict[str, Any]] = []
+        credit_desc_lines: list[str] = []
+        seen_credit_assets: set[str] = set()
+        for idx, s in enumerate(scenes):
+            ts_label = _format_chapter_ts(start_times_sec[idx] if idx < len(start_times_sec) else 0.0)
+            s_asset_ids: list[str] = []
+            for k in ("evidence_asset_id", "background_asset_id", "video_asset_id"):
+                if s.get(k):
+                    s_asset_ids.append(s[k])
+            for sec_id in s.get("secondary_asset_ids") or []:
+                if sec_id:
+                    s_asset_ids.append(sec_id)
+            for aid in s_asset_ids:
+                asset = get_asset(aid)
+                if not asset:
+                    continue
+                lic = str(asset.get("license") or "")
+                credit_txt = str(asset.get("credit") or "")
+                src_url = str(asset.get("source_url") or "")
+                lic_url = str(asset.get("license_url") or "")
+                author_txt = str(asset.get("author") or "")
+                attr_req = bool(asset.get("attribution_required"))
+                if not (src_url or attr_req or lic.startswith(("CC", "cc", "PDM", "Public Domain", "pexels", "pixabay", "openverse", "wikimedia"))):
+                    continue
+                media_credits_ledger.append(
+                    {
+                        "scene_id": s["scene_id"],
+                        "timestamp": ts_label,
+                        "asset_id": aid,
+                        "title": asset.get("name", ""),
+                        "author": author_txt,
+                        "credit": credit_txt,
+                        "license": lic,
+                        "license_url": lic_url,
+                        "source_url": src_url,
+                        "attribution_required": attr_req,
+                    }
+                )
+                if aid not in seen_credit_assets and (attr_req or credit_txt):
+                    seen_credit_assets.add(aid)
+                    url_part = f" ({src_url})" if src_url else ""
+                    lic_part = f" [{lic}]" if lic else ""
+                    credit_desc_lines.append(f"・{ts_label} {credit_txt or asset.get('name', '')}{lic_part}{url_part}")
+
+        if credit_desc_lines:
+            desc_parts.append("\n【参考資料・画像クレジット】\n" + "\n".join(credit_desc_lines))
         (export_dir / "description.ja.txt").write_text("\n".join(desc_parts).strip() + "\n", encoding="utf-8")
+        (export_dir / "media_credits.json").write_text(
+            json.dumps({"project_id": project["id"], "credits": media_credits_ledger}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
 
         (export_dir / "credits.txt").write_text(generate_credits_text(project), encoding="utf-8")
         (export_dir / "project.json").write_text(json.dumps(project, ensure_ascii=False, indent=2), encoding="utf-8")

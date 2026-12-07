@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Check, ClipboardCopy, Film, Plus, Save, Search, Sparkles, Trash2, Upload, Video, Wand2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, Check, ClipboardCopy, Film, Globe, Plus, Save, Search, ShieldCheck, Sparkles, Trash2, Upload, Users, Video, Wand2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { assets as catalog } from '../../../renderer/assets'
 import { drawScene } from '../../../renderer/draw'
@@ -11,6 +11,7 @@ import type {
   CharacterAura,
   CharacterEntrance,
   CharacterExit,
+  CharacterPresence,
   Demo,
   Emotion,
   FxTag,
@@ -19,18 +20,38 @@ import type {
   ReactionBadge,
   RigId,
   Scene,
+  SceneIntent,
   SfxPreset,
+  StingerType,
   TemplateId,
   TransitionType,
   VideoFitMode,
   VisualSource,
 } from '../../../renderer/types'
 import { api } from '../api'
-import type { AssetItem, CustomCharacter, PexelsVideoItem, Project } from '../studioTypes'
+import type { AssetItem, CustomCharacter, PexelsVideoItem, Project, WebMediaCandidate } from '../studioTypes'
 import { ThreeStageCanvas } from './ThreeStageCanvas'
 import { Button } from './ui/button'
 
 const TEMPLATES: { id: TemplateId; label: string }[] = [
+  { id: 'widescreen_map_journey', label: '🗺️ Widescreen Bản đồ Hành trình Toàn cảnh 1820px (3 Trạm ghim + Tư liệu)' },
+  { id: 'panoramic_data_dashboard', label: '📊 Widescreen Bảng điều khiển Số liệu Lớn 1820px (KPI + 3 Thẻ + Ảnh)' },
+  { id: 'split_versus_arena', label: '⚡ Widescreen Đấu trường Đối kháng 50/50 (Huy hiệu VS Điện ảnh)' },
+  { id: 'quote_cinematic_portrait', label: '🎬 Widescreen Chân dung & Trích dẫn Điện ảnh Cỡ lớn' },
+  { id: 'step_roadmap_horizontal', label: '🧭 Widescreen Lộ trình 4 Bước Hành động Ngang Toàn màn hình' },
+  { id: 'cinematic_chapter_bumper', label: '🎞️ Widescreen Màn Chuyển Chương Điện ảnh (Chapter Bumper)' },
+  { id: 'documentary_evidence_card', label: '📷 Tư liệu / Bằng chứng Thật (Khung Ảnh + Ken Burns + Dấu Năm/Địa điểm)' },
+  { id: 'visual_example_split', label: '📷 Ví dụ Thực tế Split-Screen (55% Ảnh Thật + 45% Phân tích)' },
+  { id: 'multi_example_grid', label: '📷 Lưới 2-3 Ví dụ Ảnh Thật (Bật sáng theo nhịp đọc)' },
+  { id: 'study_paper_cutout', label: '📰 Trích dẫn Bài báo / Nghiên cứu (Bút dạ quang tô sáng)' },
+  { id: 'photo_story_fullbleed', label: '🎬 Ảnh Tư liệu Tràn màn hình Điện ảnh (Ẩn nhân vật · NHK/Vox)' },
+  { id: 'case_story_spotlight', label: 'Ví dụ Đời thực (Hồ sơ + 3 bước あるある)' },
+  { id: 'mechanism_flow', label: 'Sơ đồ Cơ chế Nhân-Quả (A -> B -> C)' },
+  { id: 'experiment_versus', label: 'Thí nghiệm Đối chứng (Nhóm A vs Nhóm B)' },
+  { id: 'timeline_journey', label: 'Trục Thời gian Biến đổi (Timeline)' },
+  { id: 'phone_chat_sim', label: 'Mô phỏng Tin nhắn Điện thoại (LINE/Slack)' },
+  { id: 'scale_meter_gauge', label: 'Đồng hồ Đo Năng lượng / Hormone (%)' },
+  { id: 'anatomy_hotspot', label: 'Sơ đồ Cấu trúc Não bộ / Điểm nóng Radar' },
   { id: 'custom_code_scene', label: 'AI Code Scene (HTML/SVG hoặc Three.js 3D Tự Viết)' },
   { id: 'three_kinetic_stage', label: '3D Kinetic Stage (WebGL Hook mở đầu)' },
   { id: 'three_bar_chart', label: '3D Bar Chart (Biểu đồ cột 3D)' },
@@ -52,6 +73,19 @@ const TEMPLATES: { id: TemplateId; label: string }[] = [
 ]
 const TRANSITION_OPTIONS: { id: TransitionType; label: string }[] = [
   { id: 'cut', label: 'Cắt thẳng (Cut)' },
+  { id: 'hblur', label: '✨ Lướt mờ điện ảnh (Motion Blur · Mới)' },
+  { id: 'coverleft', label: '✨ Trượt phủ Trái (Cover Left · Mới)' },
+  { id: 'coverright', label: '✨ Trượt phủ Phải (Cover Right · Mới)' },
+  { id: 'revealleft', label: '✨ Kéo mở sang Trái (Reveal Left · Mới)' },
+  { id: 'revealright', label: '✨ Kéo mở sang Phải (Reveal Right · Mới)' },
+  { id: 'vertopen', label: '✨ Mở màn dọc Cinema (Vertical Open · Mới)' },
+  { id: 'horzopen', label: '✨ Mở màn ngang Widescreen (Horiz Open · Mới)' },
+  { id: 'squeezeh', label: '✨ Ép khung ngang (Squeeze H · Mới)' },
+  { id: 'squeezev', label: '✨ Ép khung dọc (Squeeze V · Mới)' },
+  { id: 'hlwind', label: '✨ Gió lướt tốc độ Trái (Wind Left · Mới)' },
+  { id: 'hrwind', label: '✨ Gió lướt tốc độ Phải (Wind Right · Mới)' },
+  { id: 'fadegrays', label: '✨ Phim tài liệu Đen trắng (Fade Grays · Mới)' },
+  { id: 'rectcrop', label: '✨ Khung kính chữ nhật (Rect Crop · Mới)' },
   { id: 'fade', label: 'Mờ dần (Fade)' },
   { id: 'fadeblack', label: 'Tối qua đen (Fade Black)' },
   { id: 'fadewhite', label: 'Lóe sáng trắng (Fade White)' },
@@ -73,6 +107,18 @@ const TRANSITION_OPTIONS: { id: TransitionType; label: string }[] = [
   { id: 'diagtl', label: 'Quét chéo góc (Diagonal)' },
   { id: 'pixelize', label: 'Vỡ pixel (Pixelize)' },
   { id: 'hlslice', label: 'Cắt lớp ngang (Horiz Slice)' },
+]
+const STINGER_OPTIONS: { id: StingerType; label: string }[] = [
+  { id: 'none', label: 'Không Stinger đồ họa' },
+  { id: 'auto', label: '✨ Tự động xoay vòng Stinger' },
+  { id: 'diagonal_shutter', label: '⚡ Lá chớp chéo TV Nhật (Diagonal Shutter)' },
+  { id: 'split_panels', label: '🎬 Mở cửa đôi Đen-Vàng (Split Panels)' },
+  { id: 'radar_iris', label: '🎯 Vòng tâm điểm Khoa học (Radar Iris)' },
+  { id: 'neon_scanline', label: '💠 Tia quét Laser Cyber (Neon Scanline)' },
+  { id: 'tape_flash', label: '📰 Băng tiêu đề Documentary (Tape Flash)' },
+  { id: 'page_turn_glide', label: '📖 Lật trang tạp chí (Page Glide)' },
+  { id: 'zoom_portal', label: '🌀 Cổng thu phóng không gian (Zoom Portal)' },
+  { id: 'chapter_curtain', label: '🎞️ Màn nhung chuyển chương (Chapter Curtain)' },
 ]
 const CAMERA_SHOTS: { id: CameraShot; label: string }[] = [
   { id: 'auto', label: 'Auto (Theo mẫu)' },
@@ -120,7 +166,24 @@ const FX_TAGS: { id: FxTag; label: string }[] = [
 ]
 const REACTIONS: ReactionBadge[] = ['none', 'bang', 'question', 'bulb', 'sweat', 'fire']
 const SFX_OPTIONS: SfxPreset[] = ['none', 'pop', 'whoosh', 'chime', 'impact', 'buzzer', 'sparkle']
-const BACKGROUNDS: Background[] = ['bedroom_night', 'office', 'whiteboard', 'meeting', 'train', 'izakaya']
+const BACKGROUNDS: Background[] = [
+  'office', 'cafe_rain', 'train', 'bedroom_night', 'science_lab', 'brain_cosmos',
+  'hospital_clinic', 'university_lecture', 'library_study', 'home_living', 'kitchen_morning',
+  'konbini_night', 'city_crosswalk', 'park_sunset', 'gym_health', 'space_cosmos',
+  'micro_biology', 'tech_datacenter', 'finance_grid', 'history_archive', 'debate_stage',
+  'meeting', 'izakaya', 'whiteboard',
+]
+const SCENE_INTENTS: { id: SceneIntent; label: string }[] = [
+  { id: 'auto', label: 'Auto (Theo Director)' },
+  { id: 'hook', label: 'Hook mở màn' },
+  { id: 'everyday_case', label: 'Ví dụ Đời thực (あるある)' },
+  { id: 'mechanism', label: 'Cơ chế Khoa học / Sơ đồ' },
+  { id: 'experiment', label: 'Thí nghiệm / Đối chứng' },
+  { id: 'mistake_vs_fix', label: 'Sai lầm NG vs Đúng OK' },
+  { id: 'timeline', label: 'Diễn biến Thời gian' },
+  { id: 'chat_example', label: 'Tin nhắn Điện thoại' },
+  { id: 'summary_action', label: 'Tổng kết & Hành động' },
+]
 const MOTIONS: Motion[] = [
   'idle', 'walk', 'wave', 'point', 'talk', 'think', 'lie', 'sit', 'surprise', 'look_up', 'blink',
   'nod', 'shake_head', 'jump_cheer', 'point_board', 'think_pose', 'shock_recoil', 'bow_jp', 'angry_stomp',
@@ -240,6 +303,17 @@ export function StoryboardEditor({ project, assets, customCharacters = [], onPro
   const [useFirstFrame, setUseFirstFrame] = useState(true)
   const [pexelsQuery, setPexelsQuery] = useState('')
   const [pexelsResults, setPexelsResults] = useState<PexelsVideoItem[]>([])
+  const [webMediaBusy, setWebMediaBusy] = useState(false)
+  const [webQuery, setWebQuery] = useState('')
+  const [webStrictLicense, setWebStrictLicense] = useState(false)
+  const [webResults, setWebResults] = useState<WebMediaCandidate[]>([])
+  const [castHostId, setCastHostId] = useState<string>(
+    project.speakers?.[0]?.custom_character_id ?? 'char_vtuber_aoi',
+  )
+  const [castCohostId, setCastCohostId] = useState<string>(
+    project.speakers?.[1]?.custom_character_id ?? '',
+  )
+  const [castBusy, setCastBusy] = useState(false)
   const [copiedPrompt, setCopiedPrompt] = useState(false)
   const [copiedVideoPrompt, setCopiedVideoPrompt] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
@@ -564,11 +638,110 @@ root.add(ring);`
       const res = await api.autoDirectStoryboard(project.id, 'cinematic')
       setStoryboard(res.project.storyboard ?? storyboard)
       onProjectUpdate(res.project)
-      setMsg(`Auto-Direct đã đạo diễn ${res.updated_scenes} cảnh (chuyển cảnh, góc máy & biểu cảm nhân vật)!`)
+      setMsg(`Director v3.5 đã đạo diễn ${res.updated_scenes} cảnh (sân khấu Widescreen 1820px, Stinger đồ họa & chống lặp 5 cảnh)!`)
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Lỗi Auto-Direct')
     } finally {
       setSaving(false)
+    }
+  }
+
+  const handleApplyProjectCast = async () => {
+    if (!castHostId) return
+    setCastBusy(true)
+    setErr(null)
+    setMsg(null)
+    try {
+      await api.updateProject(project.id, { storyboard })
+      const res = await api.applyProjectCast(project.id, {
+        host_character_id: castHostId,
+        cohost_character_id: castCohostId || null,
+      })
+      if (res.project.storyboard) setStoryboard(res.project.storyboard)
+      onProjectUpdate(res.project)
+      setMsg(
+        `Đã đổi nhân vật toàn dự án sang "${res.host.name}"${res.cohost ? ` & "${res.cohost.name}"` : ''} (${res.updated_scenes} cảnh + đồng bộ giọng đọc)!`,
+      )
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Lỗi đổi nhân vật toàn video')
+    } finally {
+      setCastBusy(false)
+    }
+  }
+
+  const handleAutoEnrichWebMedia = async () => {
+    setErr(null)
+    setMsg(null)
+    setWebMediaBusy(true)
+    try {
+      await api.updateProject(project.id, { storyboard })
+      const res = await api.autoEnrichStoryboardMedia(project.id, {
+        allow_share_alike: !webStrictLicense,
+        force_refresh: false,
+        run_director_v3: true,
+        use_ai_queries: true,
+      })
+      onAssetsReload()
+      setStoryboard(res.project.storyboard ?? storyboard)
+      onProjectUpdate(res.project)
+      setMsg(
+        `Đã nâng cấp ${res.directed_scenes} phân cảnh (Director v3 chống lặp) & tự động gắn ${res.enriched_scenes} cảnh ảnh tư liệu thực tế an toàn bản quyền (${res.imported_assets} ảnh mới)!`,
+      )
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Lỗi tự động lấy ảnh tư liệu mạng')
+    } finally {
+      setWebMediaBusy(false)
+    }
+  }
+
+  const handleSearchWebMedia = async () => {
+    const q = (webQuery.trim() || activeScene.media_query_en || activeScene.image_prompt || activeScene.title_ja || '').trim()
+    if (q.length < 2) {
+      setErr('Hãy nhập từ khóa (khuyên dùng tiếng Anh, vd: Sydney Opera House, brain MRI, Tokyo train) để tìm ảnh hợp pháp.')
+      return
+    }
+    setWebMediaBusy(true)
+    setErr(null)
+    try {
+      const res = await api.searchWebMedia({
+        query: q.slice(0, 120),
+        aspect: storyboard.aspect ?? '16:9',
+        limit: 8,
+        allow_share_alike: !webStrictLicense,
+      })
+      setWebResults(res.candidates)
+      if (res.candidates.length === 0) {
+        setMsg('Không tìm thấy ảnh giấy phép thương mại khớp từ khóa này — thử từ khóa tiếng Anh ngắn gọn hơn.')
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Lỗi tìm ảnh tư liệu hợp pháp')
+    } finally {
+      setWebMediaBusy(false)
+    }
+  }
+
+  const handleAttachWebCandidate = async (cand: WebMediaCandidate, slot: 'primary' | 'secondary') => {
+    setWebMediaBusy(true)
+    setErr(null)
+    try {
+      await api.updateProject(project.id, { storyboard })
+      const res = await api.importSceneWebMedia(project.id, activeScene.scene_id, {
+        ...cand,
+        slot,
+        allow_share_alike: !webStrictLicense,
+      })
+      onAssetsReload()
+      setStoryboard(res.project.storyboard ?? storyboard)
+      onProjectUpdate(res.project)
+      setMsg(
+        slot === 'secondary'
+          ? `Đã thêm ảnh ví dụ phụ "${cand.title}" (${cand.license_code}) vào ${activeScene.scene_id}!`
+          : `Đã gắn ảnh tư liệu "${cand.title}" (${cand.license_code}) kèm ghi nguồn bản quyền cho ${activeScene.scene_id}!`,
+      )
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Lỗi tải ảnh tư liệu')
+    } finally {
+      setWebMediaBusy(false)
     }
   }
 
@@ -654,8 +827,11 @@ root.add(ring);`
           </label>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Button size="sm" disabled={saving || webMediaBusy || scenes.length === 0} onClick={() => void handleAutoEnrichWebMedia()}>
+            <Globe size={14} /> {webMediaBusy ? 'Đang săn tư liệu...' : '✨ Đạo diễn v3 + Lấy Ảnh Ví dụ Thực tế (0đ)'}
+          </Button>
           <Button size="sm" variant="outline" disabled={saving || scenes.length === 0} onClick={() => void handleAutoDirect()}>
-            <Wand2 size={14} /> Auto-Direct
+            <Wand2 size={14} /> Auto-Direct v3
           </Button>
           <Button size="sm" variant="outline" disabled={genBusy} onClick={handleGenAllImages}>
             <Sparkles size={14} /> {genBusy ? 'Đang gen...' : 'Gen ảnh AI thiếu'}
@@ -670,6 +846,46 @@ root.add(ring);`
           <Button size="sm" disabled={saving} onClick={handleSave}><Save size={14} /> Lưu Storyboard</Button>
         </div>
       </div>
+
+      {customCharacters.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-primary/30 bg-primary/5 px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+              <Users size={14} className="text-primary" /> Đổi Nhân vật 2.5D Toàn Video (1-Click):
+            </span>
+            <label className="inline-flex items-center gap-1">
+              <span className="text-muted-foreground">MC Chính:</span>
+              <select
+                value={castHostId}
+                onChange={e => setCastHostId(e.target.value)}
+                className="rounded-lg border border-border bg-background px-2 py-1 text-xs font-medium"
+              >
+                {customCharacters.map(c => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="inline-flex items-center gap-1">
+              <span className="text-muted-foreground">Bạn dẫn (Tùy chọn):</span>
+              <select
+                value={castCohostId}
+                onChange={e => setCastCohostId(e.target.value)}
+                className="rounded-lg border border-border bg-background px-2 py-1 text-xs font-medium"
+              >
+                <option value="">-- Chỉ 1 MC Dẫn chính --</option>
+                {customCharacters.map(c => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button size="sm" disabled={castBusy || !castHostId} onClick={() => void handleApplyProjectCast()}>
+              <Users size={13} /> {castBusy ? 'Đang áp dụng...' : 'Áp dụng Nhân vật cho Toàn bộ Cảnh'}
+            </Button>
+          </div>
+        </div>
+      )}
 
       {msg && <p className="text-sm text-emerald-600 dark:text-emerald-400">{msg}</p>}
       {err && <p className="rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-sm text-red-600 dark:text-red-400">{err}</p>}
@@ -753,10 +969,10 @@ root.add(ring);`
               </div>
             )}
 
-            {/* Template, Transition, Reaction, Auto-SFX */}
-            <div className="grid gap-3 sm:grid-cols-4">
+            {/* Template, Transition, Stinger, Reaction, Auto-SFX */}
+            <div className="grid gap-3 sm:grid-cols-5">
               <label className="space-y-1 text-xs sm:col-span-2">
-                <span className="font-medium">Layout Template v2</span>
+                <span className="font-medium">Layout Template v2 (36 Mẫu Widescreen)</span>
                 <select
                   value={activeScene.template ?? 'illustrated_story'}
                   onChange={e => updateActive({ template: e.target.value as TemplateId })}
@@ -766,13 +982,23 @@ root.add(ring);`
                 </select>
               </label>
               <label className="space-y-1 text-xs">
-                <span className="font-medium">Chuyển cảnh vào</span>
+                <span className="font-medium">Chuyển cảnh FFmpeg</span>
                 <select
                   value={activeScene.transition ?? 'cut'}
                   onChange={e => updateActive({ transition: e.target.value as TransitionType })}
                   className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-sm"
                 >
                   {TRANSITION_OPTIONS.map(tr => <option key={tr.id} value={tr.id}>{tr.label}</option>)}
+                </select>
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium">Stinger Đồ họa</span>
+                <select
+                  value={activeScene.transition_stinger ?? 'none'}
+                  onChange={e => updateActive({ transition_stinger: e.target.value as StingerType })}
+                  className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-sm"
+                >
+                  {STINGER_OPTIONS.map(st => <option key={st.id} value={st.id}>{st.label}</option>)}
                 </select>
               </label>
               <label className="space-y-1 text-xs">
@@ -800,10 +1026,10 @@ root.add(ring);`
               </label>
             </div>
 
-            {/* Camera Rig & Scene BGM Switch */}
-            <div className="grid gap-3 sm:grid-cols-2">
+            {/* Camera Rig, Scene Intent & Scene BGM Switch */}
+            <div className="grid gap-3 sm:grid-cols-3">
               <label className="space-y-1 text-xs">
-                <span className="font-medium">Góc máy Camera (Camera Shot · Living Stage)</span>
+                <span className="font-medium">Góc máy Camera (Camera Shot)</span>
                 <select
                   value={activeScene.camera_shot ?? 'auto'}
                   onChange={e => updateActive({ camera_shot: e.target.value as CameraShot })}
@@ -813,7 +1039,17 @@ root.add(ring);`
                 </select>
               </label>
               <label className="space-y-1 text-xs">
-                <span className="font-medium">Nhạc nền riêng cho cảnh (Multi-BGM · tùy chọn)</span>
+                <span className="font-medium">Vai trò nội dung (Scene Intent)</span>
+                <select
+                  value={activeScene.scene_intent ?? 'auto'}
+                  onChange={e => updateActive({ scene_intent: e.target.value as SceneIntent })}
+                  className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-sm"
+                >
+                  {SCENE_INTENTS.map(si => <option key={si.id} value={si.id}>{si.label}</option>)}
+                </select>
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium">Nhạc nền riêng cảnh (Multi-BGM)</span>
                 <select
                   value={activeScene.bgm_asset_id ?? ''}
                   onChange={e => updateActive({ bgm_asset_id: e.target.value || null })}
@@ -1195,6 +1431,138 @@ root.add(ring);`
               </div>
             </div>
 
+            {/* Copyright-Safe Web Visual Evidence & Character Presence Panel */}
+            <div className="space-y-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/5 p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-semibold text-emerald-800 dark:text-emerald-300">
+                  <ShieldCheck size={15} /> Tư liệu & Ảnh Ví dụ Thực tế An toàn Bản quyền (Wikimedia · Openverse · Pexels)
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex items-center gap-1 text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={webStrictLicense}
+                      onChange={e => setWebStrictLicense(e.target.checked)}
+                    />
+                    Chỉ CC0 / Public Domain / CC-BY (Tắt ShareAlike)
+                  </label>
+                  <label className="inline-flex items-center gap-1 text-[11px]">
+                    <span>Chế độ nhân vật:</span>
+                    <select
+                      value={activeScene.character_presence ?? 'auto'}
+                      onChange={e => updateActive({ character_presence: e.target.value as CharacterPresence })}
+                      className="rounded border border-border bg-background px-1.5 py-0.5"
+                    >
+                      <option value="auto">Tự động (Director v3)</option>
+                      <option value="stage_host">Hiện nhân vật dẫn</option>
+                      <option value="mini_pip">Thu nhỏ góc PIP</option>
+                      <option value="visual_only">Ẩn nhân vật (100% Tư liệu)</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+
+              {activeScene.evidence_asset_id && (
+                <div className="grid gap-2.5 rounded-lg border border-border bg-background p-2.5 sm:grid-cols-[9rem_1fr]">
+                  <img
+                    src={`/api/assets/${activeScene.evidence_asset_id}/file`}
+                    alt="Evidence"
+                    className="h-24 w-full rounded object-cover"
+                  />
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold">
+                        Ảnh tư liệu chính ({activeScene.evidence_asset_id})
+                        {(activeScene.secondary_asset_ids?.length ?? 0) > 0 && ` · +${activeScene.secondary_asset_ids!.length} ảnh phụ`}
+                      </span>
+                      <div className="flex gap-1">
+                        {(activeScene.secondary_asset_ids?.length ?? 0) > 0 && (
+                          <Button size="sm" variant="ghost" onClick={() => updateActive({ secondary_asset_ids: [] })}>
+                            Xóa ảnh phụ
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => updateActive({ evidence_asset_id: null, evidence_credit: null })}
+                        >
+                          Gỡ ảnh
+                        </Button>
+                      </div>
+                    </div>
+                    <input
+                      type="text"
+                      lang="ja"
+                      value={activeScene.evidence_caption_ja ?? ''}
+                      onChange={e => updateActive({ evidence_caption_ja: e.target.value || null })}
+                      placeholder="Chú thích ảnh hiển thị trên video (JP)..."
+                      className="w-full rounded border border-border bg-background px-2 py-1"
+                    />
+                    {activeScene.evidence_credit && (
+                      <p className="truncate text-[11px] text-muted-foreground">📷 Credit tự động: {activeScene.evidence_credit}</p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  value={webQuery}
+                  onChange={e => setWebQuery(e.target.value)}
+                  placeholder={
+                    activeScene.media_query_en
+                      ? `Gợi ý: ${activeScene.media_query_en} (hoặc nhập từ khóa tiếng Anh khác...)`
+                      : 'Nhập từ khóa tiếng Anh tìm ảnh thật (vd: Sydney Opera House, human brain MRI, Tokyo train)...'
+                  }
+                  className="min-w-0 flex-1 rounded border border-border bg-background px-2.5 py-1.5"
+                />
+                <Button size="sm" variant="outline" disabled={webMediaBusy} onClick={() => void handleSearchWebMedia()}>
+                  <Search size={13} /> Tìm ảnh hợp pháp
+                </Button>
+              </div>
+
+              {webResults.length > 0 && (
+                <div className="grid gap-2 sm:grid-cols-4">
+                  {webResults.map(cand => (
+                    <div key={`${cand.provider}:${cand.source_id}`} className="flex flex-col justify-between space-y-1.5 rounded-lg border border-border bg-background p-2">
+                      <div className="space-y-1">
+                        <img src={cand.thumbnail_url} alt={cand.title} className="h-24 w-full rounded bg-slate-900 object-cover" />
+                        <p className="line-clamp-1 font-semibold" title={cand.title}>{cand.title}</p>
+                        <div className="flex items-center justify-between gap-1 text-[10px] text-muted-foreground">
+                          <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-semibold text-emerald-700 dark:text-emerald-300">
+                            {cand.license_code}
+                          </span>
+                          <span className="truncate">{cand.author}</span>
+                        </div>
+                      </div>
+                      <div className="flex gap-1 pt-1">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="flex-1 px-1.5 text-[11px]"
+                          disabled={webMediaBusy}
+                          onClick={() => void handleAttachWebCandidate(cand, 'primary')}
+                        >
+                          Gắn chính
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="px-1.5 text-[11px]"
+                          disabled={webMediaBusy}
+                          onClick={() => void handleAttachWebCandidate(cand, 'secondary')}
+                          title="Thêm làm ảnh ví dụ số 2/3 cho lưới Multi-Example hoặc So sánh A/B"
+                        >
+                          +Phụ
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {/* Camera, Telop, Dim, Duration */}
             <div className="grid gap-3 sm:grid-cols-4">
               <label className="space-y-1 text-xs">
@@ -1319,11 +1687,14 @@ root.add(ring);`
                       }}
                       className="mt-0.5 w-full rounded border border-border bg-background px-2 py-1"
                     >
-                      <optgroup label="Kiểu vẽ dựng sẵn">
-                        <option value="anime_chibi">Anime Chibi Nhật</option>
-                        <option value="mascot_cat">Mascot Mèo / Shiba / Cú</option>
-                        <option value="business_flat">Flat Modern / Chuyên gia</option>
-                        <option value="cyber_bot">3D Cyber Bot</option>
+                      <optgroup label="Kiểu vẽ 2.5D Studio dựng sẵn">
+                        <option value="vtuber_anime">✨ Anime VTuber 2.5D Cel-Shaded</option>
+                        <option value="sensei_scholar">🎓 Giáo sư / Bác sĩ / Chuyên gia 2.5D</option>
+                        <option value="anime_chibi">Anime Chibi Nhật 2.5D</option>
+                        <option value="mascot_cat">Mascot Mèo / Shiba / Cú 2.5D</option>
+                        <option value="business_flat">Editorial Host / Chuyên gia</option>
+                        <option value="cyber_bot">3D Cyber Bot Hologram</option>
+                        <option value="ai_svg_rig">AI Vector SVG Độc bản</option>
                         <option value="stickman_v1">Stickman Vector Cổ điển</option>
                         <option value="tachie_v1">Tachie (立ち絵 PNG 2.5D)</option>
                       </optgroup>

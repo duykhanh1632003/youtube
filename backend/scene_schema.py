@@ -20,7 +20,13 @@ CameraShot = Literal[
     "kenburns_drift", "impact_punch", "spotlight_speaker",
 ]
 Emotion = Literal["neutral", "happy", "worried", "angry", "surprised", "thinking", "serious"]
-Background = Literal["bedroom_night", "office", "whiteboard", "meeting", "train", "izakaya"]
+Background = Literal[
+    "bedroom_night", "office", "whiteboard", "meeting", "train", "izakaya",
+    "cafe_rain", "home_living", "kitchen_morning", "konbini_night", "city_crosswalk", "park_sunset",
+    "gym_health", "science_lab", "brain_cosmos", "hospital_clinic", "university_lecture",
+    "library_study", "space_cosmos", "micro_biology", "tech_datacenter", "finance_grid",
+    "history_archive", "debate_stage",
+]
 PropId = Literal["bed", "alarm_clock", "thought_bubble", "laptop", "phone", "documents",
                  "coffee", "brain", "bulb", "question", "arrow", "chart", "experiment"]
 TemplateId = Literal[
@@ -42,6 +48,48 @@ TemplateId = Literal[
     "three_kinetic_stage",
     "three_glb_showcase",
     "custom_code_scene",
+    "case_story_spotlight",
+    "mechanism_flow",
+    "experiment_versus",
+    "timeline_journey",
+    "phone_chat_sim",
+    "scale_meter_gauge",
+    "anatomy_hotspot",
+    "documentary_evidence_card",
+    "visual_example_split",
+    "multi_example_grid",
+    "study_paper_cutout",
+    "photo_story_fullbleed",
+    "widescreen_map_journey",
+    "cinematic_chapter_bumper",
+    "panoramic_data_dashboard",
+    "split_versus_arena",
+    "quote_cinematic_portrait",
+    "step_roadmap_horizontal",
+]
+CharacterPresence = Literal["auto", "stage_host", "mini_pip", "visual_only"]
+StingerType = Literal[
+    "none",
+    "auto",
+    "diagonal_shutter",
+    "radar_iris",
+    "split_panels",
+    "tape_flash",
+    "neon_scanline",
+    "page_turn_glide",
+    "zoom_portal",
+    "chapter_curtain",
+]
+SceneIntent = Literal[
+    "auto",
+    "hook",
+    "everyday_case",
+    "mechanism",
+    "experiment",
+    "mistake_vs_fix",
+    "timeline",
+    "chat_example",
+    "summary_action",
 ]
 CustomCodeMode = Literal["html", "three"]
 TransitionType = Literal[
@@ -51,6 +99,8 @@ TransitionType = Literal[
     "slideleft", "slideright",
     "wipeleft", "wiperight", "wipeup", "wipedown",
     "zoomin", "circleopen", "circlecrop", "radial", "diagtl", "pixelize", "hlslice",
+    "hblur", "coverleft", "coverright", "revealleft", "revealright",
+    "vertopen", "horzopen", "squeezeh", "squeezev", "hlwind", "hrwind", "fadegrays", "rectcrop",
 ]
 FxTag = Literal["shuchusen", "sparkle", "rain", "bokeh", "shake", "vignette"]
 ReactionBadge = Literal["none", "bang", "question", "bulb", "sweat", "fire"]
@@ -85,10 +135,13 @@ class Character(Placement):
         "stickman_v1",
         "tachie_v1",
         "anime_chibi",
+        "vtuber_anime",
+        "sensei_scholar",
         "mascot_cat",
         "business_flat",
         "cyber_bot",
         "custom_avatar",
+        "ai_svg_rig",
     ] = "stickman_v1"
     motion: Motion = "idle"
     accessory: Literal["none", "tie", "glasses", "hair", "headphones", "hat", "ribbon", "bowtie"] = "none"
@@ -97,6 +150,7 @@ class Character(Placement):
     sprite_asset_id: AssetId | None = None
     blink_asset_id: AssetId | None = None
     mouth_open_asset_id: AssetId | None = None
+    expression_sprites: dict[str, str] | None = None
     custom_character_id: AssetId | None = None
     avatar_config: dict[str, Any] | None = None
     speaker_id: Identifier | None = None
@@ -241,6 +295,21 @@ class Scene(StrictModel):
     # v6 Cinema Camera Shot & Multi-BGM per scene/chapter
     camera_shot: CameraShot = "auto"
     bgm_asset_id: AssetId | None = None
+
+    # v8 Deep Storytelling intent tag
+    scene_intent: SceneIntent = "auto"
+
+    # v9 Documentary & Web Visual Evidence extensions
+    evidence_asset_id: AssetId | None = None
+    secondary_asset_ids: Annotated[list[AssetId], Field(max_length=6)] = Field(default_factory=list)
+    evidence_caption_ja: Annotated[str, Field(max_length=240)] | None = None
+    evidence_credit: Annotated[str, Field(max_length=220)] | None = None
+    media_query_en: Annotated[str, Field(max_length=240)] | None = None
+    secondary_media_queries_en: Annotated[list[Annotated[str, Field(max_length=180)]], Field(max_length=4)] = Field(default_factory=list)
+    character_presence: CharacterPresence = "auto"
+
+    # v10 Broadcast Graphic Transition Stinger
+    transition_stinger: StingerType = "none"
 
     @model_validator(mode="after")
     def validate_references(self):
