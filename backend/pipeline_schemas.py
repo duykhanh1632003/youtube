@@ -4,7 +4,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.scene_schema import AssetId, DialogueLine, Identifier, Palette
+from backend.scene_schema import AssetId, DialogueLine, Identifier, Palette, VisualThemeId
 
 
 class OutlineChapter(BaseModel):
@@ -130,6 +130,7 @@ class ProjectCreate(BaseModel):
     speakers: list[SpeakerProfile] = Field(default_factory=lambda: [SpeakerProfile()])
     host_character_id: AssetId | None = None
     cohost_character_id: AssetId | None = None
+    visual_theme: VisualThemeId = "auto"
 
 
 class ProjectUpdate(BaseModel):
@@ -261,3 +262,23 @@ class ProjectIdeaSchema(BaseModel):
     dialogue_mode: Literal["single", "duo"] = "single"
     style_bible: str = Field(min_length=10, max_length=1000)
     source_notes: str = Field(default="", max_length=800)
+
+
+class TopicIdeaItem(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(default="", max_length=40)
+    title_vi: str = Field(min_length=3, max_length=180)
+    title_ja: str = Field(min_length=2, max_length=180)
+    hook_vi: str = Field(default="", max_length=320)
+    angle_tag: str = Field(default="Khoa học", max_length=40)
+    seed_prompt: str = Field(default="", max_length=420)
+    estimated_minutes: int = Field(default=8, ge=1, le=60)
+    ctr_score: int = Field(default=88, ge=50, le=99)
+
+
+class TopicIdeasSchema(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    niche: str = Field(default="", max_length=200)
+    ideas: list[TopicIdeaItem] = Field(min_length=1, max_length=15)

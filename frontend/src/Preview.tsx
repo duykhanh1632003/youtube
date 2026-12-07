@@ -179,6 +179,8 @@ export function Preview({ project, assetList = [] }: PreviewProps = {}) {
     showProgressBar: demo.show_progress_bar ?? true,
     sceneIndex: Math.max(0, sceneIdx),
     totalScenes: demo.scenes.length,
+    visualTheme: demo.visual_theme ?? 'auto',
+    variantSeed: demo.variant_seed ?? 0,
   }), [assetUrlMap, aspect, demo, project, sceneIdx])
 
   const v2Html = useMemo(() => {

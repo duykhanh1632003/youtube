@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { assets as catalog } from '../../../renderer/assets'
 import { drawScene } from '../../../renderer/draw'
 import { renderSceneV2Html } from '../../../renderer/v2/stage'
+import { VISUAL_THEME_LIST } from '../../../renderer/v2/themes'
 import type {
   Background,
   CameraMotionPreset,
@@ -11,7 +12,9 @@ import type {
   CharacterAura,
   CharacterEntrance,
   CharacterExit,
+  CharacterFraming,
   CharacterPresence,
+  CharacterRenderStyle,
   Demo,
   Emotion,
   FxTag,
@@ -23,10 +26,12 @@ import type {
   SceneIntent,
   SfxPreset,
   StingerType,
+  TelopStyle,
   TemplateId,
   TransitionType,
   VideoFitMode,
   VisualSource,
+  VisualThemeId,
 } from '../../../renderer/types'
 import { api } from '../api'
 import type { AssetItem, CustomCharacter, PexelsVideoItem, Project, WebMediaCandidate } from '../studioTypes'
@@ -237,6 +242,8 @@ function SceneThumb({
       showProgressBar: false,
       sceneIndex: 0,
       totalScenes: 1,
+      visualTheme: demo.visual_theme ?? 'auto',
+      variantSeed: demo.variant_seed ?? 0,
     })
     return (
       <div className="relative h-[108px] w-full overflow-hidden rounded-lg border border-border bg-black">
@@ -310,8 +317,9 @@ export function StoryboardEditor({ project, assets, customCharacters = [], onPro
   const [castHostId, setCastHostId] = useState<string>(
     project.speakers?.[0]?.custom_character_id ?? 'char_vtuber_aoi',
   )
-  const [castCohostId, setCastCohostId] = useState<string>(
-    project.speakers?.[1]?.custom_character_id ?? '',
+  const [castCohostId, setCastCohostId] = useState<string>('')
+  const [castRenderStyle, setCastRenderStyle] = useState<CharacterRenderStyle>(
+    ((project.storyboard?.scenes?.[0]?.characters?.[0]?.render_style) === '3d') ? '3d' : '2d',
   )
   const [castBusy, setCastBusy] = useState(false)
   const [copiedPrompt, setCopiedPrompt] = useState(false)
@@ -656,11 +664,12 @@ root.add(ring);`
       const res = await api.applyProjectCast(project.id, {
         host_character_id: castHostId,
         cohost_character_id: castCohostId || null,
+        render_style: castRenderStyle,
       })
       if (res.project.storyboard) setStoryboard(res.project.storyboard)
       onProjectUpdate(res.project)
       setMsg(
-        `Đã đổi nhân vật toàn dự án sang "${res.host.name}"${res.cohost ? ` & "${res.cohost.name}"` : ''} (${res.updated_scenes} cảnh + đồng bộ giọng đọc)!`,
+        `Đã áp dụng ${castCohostId ? '2 nhân vật' : '1 nhân vật duy nhất'} "${res.host.name}" (${castRenderStyle.toUpperCase()})${res.cohost ? ` & "${res.cohost.name}"` : ''} cho toàn bộ ${res.updated_scenes} cảnh!`,
       )
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Lỗi đổi nhân vật toàn video')
@@ -783,6 +792,8 @@ root.add(ring);`
     showProgressBar: storyboard.show_progress_bar ?? true,
     sceneIndex: selectedIdx,
     totalScenes: scenes.length,
+    visualTheme: storyboard.visual_theme ?? 'auto',
+    variantSeed: storyboard.variant_seed ?? 0,
   }), [assetUrls, storyboard, selectedIdx, scenes.length])
 
   const activeV2PreviewHtml = useMemo(() => {
@@ -815,6 +826,39 @@ root.add(ring);`
             >
               <option value="16:9">16:9 (YouTube)</option>
               <option value="9:16">9:16 (Shorts)</option>
+            </select>
+          </label>
+          <label className="flex items-center gap-1.5 text-xs">
+            Phong cách Video:
+            <select
+              value={storyboard.visual_theme ?? 'auto'}
+              onChange={e => {
+                const nextTheme = e.target.value as VisualThemeId
+                const spec = VISUAL_THEME_LIST.find(t => t.id === nextTheme)
+                setStoryboard(prev => ({
+                  ...prev,
+                  visual_theme: nextTheme,
+                  palette: spec ? spec.palette : prev.palette,
+                }))
+              }}
+              className="max-w-[15rem] rounded border border-border bg-background px-2 py-1 font-medium"
+            >
+              <option value="auto">🎲 Tự đổi mới theo Video (Auto 18 thể loại)</option>
+              <optgroup label="🎞️ Vintage, Báo Cổ & Hoài Niệm">
+                {VISUAL_THEME_LIST.filter(t => t.category === 'vintage_retro').map(th => (
+                  <option key={th.id} value={th.id}>{th.label}</option>
+                ))}
+              </optgroup>
+              <optgroup label="🎨 Nghệ Thuật, Noir & Washi Nhật">
+                {VISUAL_THEME_LIST.filter(t => t.category === 'art_cinema').map(th => (
+                  <option key={th.id} value={th.id}>{th.label}</option>
+                ))}
+              </optgroup>
+              <optgroup label="📊 Khoa Học & Editorial Hiện Đại">
+                {VISUAL_THEME_LIST.filter(t => t.category === 'modern_editorial').map(th => (
+                  <option key={th.id} value={th.id}>{th.label}</option>
+                ))}
+              </optgroup>
             </select>
           </label>
           <label className="flex items-center gap-1 text-xs">
@@ -851,13 +895,40 @@ root.add(ring);`
         <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-primary/30 bg-primary/5 px-4 py-2.5 text-xs">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
-              <Users size={14} className="text-primary" /> Đổi Nhân vật 2.5D Toàn Video (1-Click):
+              <Users size={14} className="text-primary" /> Nhân vật Toàn Video (2D / 3D · 1-Click):
             </span>
+            <div className="inline-flex items-center rounded-full border border-primary/35 bg-background p-0.5">
+              <button
+                type="button"
+                onClick={() => setCastRenderStyle('2d')}
+                className={`rounded-full px-2.5 py-0.5 text-xs font-semibold transition ${
+                  castRenderStyle === '2d' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                🎨 2D Anime
+              </button>
+              <button
+                type="button"
+                onClick={() => setCastRenderStyle('3d')}
+                className={`rounded-full px-2.5 py-0.5 text-xs font-semibold transition ${
+                  castRenderStyle === '3d' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                🧊 3D Stylized
+              </button>
+            </div>
             <label className="inline-flex items-center gap-1">
-              <span className="text-muted-foreground">MC Chính:</span>
+              <span className="text-muted-foreground">MC Duy nhất:</span>
               <select
                 value={castHostId}
-                onChange={e => setCastHostId(e.target.value)}
+                onChange={e => {
+                  const nextId = e.target.value
+                  setCastHostId(nextId)
+                  const found = customCharacters.find(c => c.id === nextId)
+                  if ((found?.config as Record<string, unknown> | undefined)?.render_style === '3d') {
+                    setCastRenderStyle('3d')
+                  }
+                }}
                 className="rounded-lg border border-border bg-background px-2 py-1 text-xs font-medium"
               >
                 {customCharacters.map(c => (
@@ -866,22 +937,22 @@ root.add(ring);`
               </select>
             </label>
             <label className="inline-flex items-center gap-1">
-              <span className="text-muted-foreground">Bạn dẫn (Tùy chọn):</span>
+              <span className="text-muted-foreground">Chế độ:</span>
               <select
                 value={castCohostId}
                 onChange={e => setCastCohostId(e.target.value)}
                 className="rounded-lg border border-border bg-background px-2 py-1 text-xs font-medium"
               >
-                <option value="">-- Chỉ 1 MC Dẫn chính --</option>
+                <option value="">✓ Chỉ dùng 1 Nhân vật (Gọn đẹp · Khuyên dùng)</option>
                 {customCharacters.map(c => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
+                  <option key={c.id} value={c.id}>+ Kèm bạn dẫn: {c.name}</option>
                 ))}
               </select>
             </label>
           </div>
           <div className="flex items-center gap-2">
             <Button size="sm" disabled={castBusy || !castHostId} onClick={() => void handleApplyProjectCast()}>
-              <Users size={13} /> {castBusy ? 'Đang áp dụng...' : 'Áp dụng Nhân vật cho Toàn bộ Cảnh'}
+              <Users size={13} /> {castBusy ? 'Đang áp dụng...' : `Áp dụng (${castRenderStyle.toUpperCase()}) Toàn Video`}
             </Button>
           </div>
         </div>
@@ -1581,12 +1652,15 @@ root.add(ring);`
                 <span className="font-medium">Kiểu Telop Nhật</span>
                 <select
                   value={activeScene.telop_style ?? 'tv_jp'}
-                  onChange={e => updateActive({ telop_style: e.target.value as 'tv_jp' | 'classic' | 'minimal' })}
+                  onChange={e => updateActive({ telop_style: e.target.value as TelopStyle })}
                   className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-sm"
                 >
-                  <option value="tv_jp">TV Nhật (Khung viền vàng)</option>
-                  <option value="classic">Phụ đề nền tối</option>
-                  <option value="minimal">Chữ viền nổi</option>
+                  <option value="tv_jp">TV Nhật (Khung viền nổi)</option>
+                  <option value="editorial_bar">Vox Editorial (Viền trái đậm)</option>
+                  <option value="cinema_clean">NHK Cinema (Viền trên/dưới mảnh)</option>
+                  <option value="glass_pill">Kurzgesagt Glass Pill (Viên nang)</option>
+                  <option value="classic">Phụ đề nền tối cổ điển</option>
+                  <option value="minimal">Chữ viền nổi không khung</option>
                 </select>
               </label>
               <label className="space-y-1 text-xs">
@@ -1798,8 +1872,34 @@ root.add(ring);`
                       {AURA_OPTIONS.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
                     </select>
                   </div>
-                  <div className="flex items-end text-[11px] text-muted-foreground">
-                    <span>Diễn biến giữa cảnh tự kích hoạt theo events / hội thoại.</span>
+                  <div>
+                    <span className="text-muted-foreground">Khung nhân vật (Framing)</span>
+                    <select
+                      value={ch.framing ?? 'auto'}
+                      onChange={e => updateChar(cIdx, { framing: e.target.value as CharacterFraming })}
+                      className="mt-0.5 w-full rounded border border-border bg-background px-2 py-1"
+                    >
+                      <option value="auto">Auto (Bán thân VTuber sắc nét)</option>
+                      <option value="vtuber_bust">Bán thân VTuber (Half-Body)</option>
+                      <option value="full_body">Toàn thân (Full-Body IK)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground">Dạng kết xuất (2D / 3D)</span>
+                    <select
+                      value={ch.render_style ?? ((ch.avatar_config as Record<string, unknown> | undefined)?.render_style === '3d' ? '3d' : '2d')}
+                      onChange={e => {
+                        const rs = e.target.value as CharacterRenderStyle
+                        updateChar(cIdx, {
+                          render_style: rs,
+                          avatar_config: { ...(ch.avatar_config ?? {}), render_style: rs },
+                        })
+                      }}
+                      className="mt-0.5 w-full rounded border border-border bg-background px-2 py-1 font-medium"
+                    >
+                      <option value="2d">🎨 Dạng 2D Anime Illustration</option>
+                      <option value="3d">🧊 Dạng 3D Stylized Clay/PBR</option>
+                    </select>
                   </div>
                 </div>
               ))}

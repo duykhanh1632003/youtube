@@ -1,7 +1,8 @@
-import { ChevronDown, ChevronUp, Plus, RefreshCw, Rocket, Sparkles, Users, Wand2 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { Check, ChevronDown, ChevronUp, Film, Lightbulb, Plus, RefreshCw, Rocket, Sparkles, Users, Wand2 } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { renderAvatarHtml } from '../../../renderer/v2/characters'
-import type { Character, RigId } from '../../../renderer/types'
+import { VISUAL_THEME_LIST } from '../../../renderer/v2/themes'
+import type { Character, CharacterRenderStyle, RigId, VisualThemeId } from '../../../renderer/types'
 import { api } from '../api'
 import { Button } from '../components/ui/button'
 import {
@@ -14,6 +15,7 @@ import {
   type ProjectIdea,
   type SpeakerProfile,
   type StoryStyle,
+  type TopicIdeaSuggestion,
 } from '../studioTypes'
 import { Stepper } from './ProjectsPage'
 
@@ -44,15 +46,31 @@ interface Props {
   onCreated: (id: string) => void
 }
 
+const FEATURED_GENRE_CHIPS: { id: VisualThemeId; label: string }[] = [
+  { id: 'auto', label: '🎲 Tự đổi mới mỗi video (Auto 18 thể loại)' },
+  { id: 'vintage_16mm_film', label: '🎞️ Vintage Phim nhựa 16mm' },
+  { id: 'retro_press_archive', label: '📰 Báo cổ Halftone' },
+  { id: 'vhs_90s_analog', label: '📼 Retro VHS 90s' },
+  { id: 'ghibli_watercolor_storybook', label: '🎨 Màu nước Storybook' },
+  { id: 'noir_detective_cinema', label: '🕵️‍♂️ Noir Điện ảnh' },
+  { id: 'ukiyoe_washi_japan', label: '🏯 Washi Nhật Bản' },
+  { id: 'blueprint_engineering', label: '📐 Blueprint Kỹ thuật' },
+  { id: 'chalkboard_classroom', label: '🖍️ Bảng phấn Cổ điển' },
+  { id: 'kurzgesagt_cosmic', label: '🌌 Khoa học Vũ trụ' },
+  { id: 'vox_editorial_paper', label: '📊 Vox Editorial' },
+]
+
 function MiniAvatarCard({
   character,
   assetUrls,
+  renderStyle,
   roleTag,
   selected,
   onClick,
 }: {
   character: CustomCharacter
   assetUrls: Record<string, string>
+  renderStyle: CharacterRenderStyle
   roleTag?: string | null
   selected: boolean
   onClick: () => void
@@ -71,10 +89,12 @@ function MiniAvatarCard({
       travel: 0,
       emotion: 'happy',
       sprite_asset_id: (cfg.sprite_asset_id as string | null) ?? null,
-      avatar_config: { ...cfg, archetype: character.archetype },
+      avatar_config: { ...cfg, archetype: character.archetype, render_style: renderStyle },
+      framing: 'vtuber_bust',
+      render_style: renderStyle,
     }
-    return renderAvatarHtml(mockChar, assetUrls, 18, 12, false, false, 0, accent)
-  }, [character, cfg, assetUrls, accent])
+    return renderAvatarHtml(mockChar, assetUrls, 18, 30, false, false, 0, accent)
+  }, [character, cfg, assetUrls, accent, renderStyle])
 
   return (
     <button
@@ -91,13 +111,11 @@ function MiniAvatarCard({
           {roleTag}
         </span>
       )}
-      <div className="relative h-24 w-28 overflow-hidden rounded-lg bg-slate-900/85">
+      <div className="relative flex h-24 w-28 items-end justify-center overflow-hidden rounded-lg bg-slate-900/85">
         <div
           style={{
-            width: '280px',
-            height: '380px',
-            transform: 'scale(0.30) translate(42px, -30px)',
-            transformOrigin: 'top left',
+            transform: 'scale(0.31)',
+            transformOrigin: 'bottom center',
             pointerEvents: 'none',
           }}
           dangerouslySetInnerHTML={{ __html: html }}
@@ -138,11 +156,25 @@ export function NewProjectPage({ aiMode = 'OFFLINE', characters = [], assets = [
   const [targetSeconds, setTargetSeconds] = useState(180)
   const [dialogueMode, setDialogueMode] = useState<'single' | 'duo'>('single')
   const [hostCharId, setHostCharId] = useState<string>('char_vtuber_aoi')
-  const [cohostCharId, setCohostCharId] = useState<string>('char_student_hinata')
+  const [cohostCharId, setCohostCharId] = useState<string>('')
+  const [charRenderStyle, setCharRenderStyle] = useState<CharacterRenderStyle>('2d')
+  const [selectedVisualTheme, setSelectedVisualTheme] = useState<VisualThemeId>('auto')
   const [pickingSlot, setPickingSlot] = useState<'host' | 'cohost'>('host')
   const [sourceNotes, setSourceNotes] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+
+  // AI 10-Idea Brainstormer per Topic
+  const [ideaSuggestions, setIdeaSuggestions] = useState<TopicIdeaSuggestion[]>([])
+  const [ideasNicheLabel, setIdeasNicheLabel] = useState<string>('')
+  const [selectedIdeaId, setSelectedIdeaId] = useState<string | null>(null)
+  const [ideasBusy, setIdeasBusy] = useState(false)
+  const [ideasModel, setIdeasModel] = useState<string | null>(null)
+  const [ideasErr, setIdeasErr] = useState<string | null>(null)
+  const [refreshNonce, setRefreshNonce] = useState(0)
+  const ideasCacheRef = useRef<Record<string, { ideas: TopicIdeaSuggestion[]; model: string }>>({})
+  const seenTitlesRef = useRef<Record<string, string[]>>({})
+  const ideaReqSeqRef = useRef(0)
 
   const assetUrls = useMemo(() => {
     const m: Record<string, string> = {}
@@ -151,16 +183,10 @@ export function NewProjectPage({ aiMode = 'OFFLINE', characters = [], assets = [
   }, [assets])
 
   useEffect(() => {
-    if (characters.length > 0) {
-      if (!characters.some(c => c.id === hostCharId)) {
-        setHostCharId(characters[0].id)
-      }
-      if (!characters.some(c => c.id === cohostCharId)) {
-        const second = characters.find(c => c.id !== characters[0].id) ?? characters[0]
-        setCohostCharId(second.id)
-      }
+    if (characters.length > 0 && !characters.some(c => c.id === hostCharId)) {
+      setHostCharId(characters[0].id)
     }
-  }, [characters, hostCharId, cohostCharId])
+  }, [characters, hostCharId])
 
   useEffect(() => {
     void api.listChannelPresets().then(r => setPresets(r.presets)).catch(() => { /* ignore */ })
@@ -175,9 +201,84 @@ export function NewProjectPage({ aiMode = 'OFFLINE', characters = [], assets = [
     setRendererMode(idea.renderer_mode)
     setAspect(idea.aspect)
     setTargetSeconds(idea.target_seconds)
-    setDialogueMode(idea.dialogue_mode)
+    setDialogueMode('single')
+    setCohostCharId('')
     setStyleBible(idea.style_bible)
     setSourceNotes(idea.source_notes || '')
+  }
+
+  const fetchTopicIdeas = async (nicheValue: string, options?: { refresh?: boolean; styleOverride?: StoryStyle }) => {
+    const cleanNiche = nicheValue.trim()
+    if (!cleanNiche || !isAiActive(aiMode)) return
+    const activeStyle = options?.styleOverride ?? storyStyle
+    const isRefresh = Boolean(options?.refresh)
+    const cacheKey = `${cleanNiche}::${activeStyle}::${preferredAspect}`
+
+    if (!isRefresh && ideasCacheRef.current[cacheKey]) {
+      const hit = ideasCacheRef.current[cacheKey]
+      setIdeaSuggestions(hit.ideas)
+      setIdeasNicheLabel(cleanNiche)
+      setIdeasModel(hit.model)
+      setIdeasErr(null)
+      setSelectedIdeaId(null)
+      return
+    }
+
+    const reqId = ++ideaReqSeqRef.current
+    setIdeasBusy(true)
+    setIdeasErr(null)
+    setIdeasNicheLabel(cleanNiche)
+    setSelectedIdeaId(null)
+
+    const nextNonce = isRefresh ? refreshNonce + 1 : 0
+    if (isRefresh) setRefreshNonce(nextNonce)
+    const prevSeen = isRefresh ? (seenTitlesRef.current[cleanNiche] ?? []) : []
+
+    try {
+      const effectiveAspect = preferredAspect === 'auto'
+        ? (cleanNiche.includes('9:16') || cleanNiche.toLowerCase().includes('shorts') ? '9:16' : null)
+        : preferredAspect
+      const res = await api.suggestTopicIdeas({
+        niche: cleanNiche,
+        story_style: activeStyle,
+        aspect: effectiveAspect,
+        count: 10,
+        exclude_titles: prevSeen.slice(-25),
+        refresh_nonce: nextNonce,
+        bypass_cache: isRefresh,
+      })
+      if (reqId !== ideaReqSeqRef.current) return
+      setIdeaSuggestions(res.ideas)
+      setIdeasModel(res.meta.model)
+      ideasCacheRef.current[cacheKey] = { ideas: res.ideas, model: res.meta.model }
+      const mergedSeen = [...prevSeen, ...res.ideas.map(it => it.title_vi)].slice(-35)
+      seenTitlesRef.current[cleanNiche] = mergedSeen
+    } catch (e2) {
+      if (reqId !== ideaReqSeqRef.current) return
+      setIdeasErr(e2 instanceof Error ? e2.message : 'Chưa thể gọi AI gợi ý 10 nội dung — kiểm tra CLI/Gemini ở Cài đặt')
+    } finally {
+      if (reqId === ideaReqSeqRef.current) setIdeasBusy(false)
+    }
+  }
+
+  const handlePickNicheChip = (chip: string) => {
+    setSelectedNiche(chip)
+    setSelectedIdeaId(null)
+    if (isAiActive(aiMode)) {
+      void fetchTopicIdeas(chip, { refresh: false })
+    }
+  }
+
+  const handleSelectIdeaCard = (idea: TopicIdeaSuggestion) => {
+    setSelectedIdeaId(idea.id)
+    const promptVal = (idea.seed_prompt || `${idea.title_vi} — ${idea.hook_vi}`).trim()
+    setSeedIdea(promptVal)
+    setTitle(idea.title_vi)
+    setTopic(`${idea.title_vi}\n${idea.hook_vi}${idea.title_ja ? `\n(JP: ${idea.title_ja})` : ''}`)
+    if (targetMinutes === null && idea.estimated_minutes >= 1) {
+      setTargetSeconds(idea.estimated_minutes * 60)
+    }
+    setAiMsg(`Đã chọn ý tưởng "${idea.title_vi}" — bấm "Autopilot A → Z" hoặc "Tạo dự án & Mở Studio" ngay!`)
   }
 
   const handleAiAutofill = async (autoCreate: boolean, bypassCache = false) => {
@@ -201,7 +302,9 @@ export function NewProjectPage({ aiMode = 'OFFLINE', characters = [], assets = [
         story_style: storyStyle,
         preset_id: activePresetId,
         host_character_id: hostCharId || null,
-        cohost_character_id: dialogueMode === 'duo' ? (cohostCharId || null) : null,
+        cohost_character_id: dialogueMode === 'duo' && cohostCharId ? cohostCharId : null,
+        character_render_style: charRenderStyle,
+        visual_theme: selectedVisualTheme !== 'auto' ? selectedVisualTheme : null,
         auto_create: autoCreate,
         bypass_cache: bypassCache,
       })
@@ -220,8 +323,8 @@ export function NewProjectPage({ aiMode = 'OFFLINE', characters = [], assets = [
     }
   }
 
-  const handleStartAutopilot = async () => {
-    const nicheText = selectedNiche.trim() || seedIdea.trim()
+  const handleStartAutopilot = async (seedOverride?: string) => {
+    const nicheText = selectedNiche.trim() || (seedOverride ?? seedIdea).trim()
     if (!nicheText) {
       setErr('Hãy chọn một chủ đề hoặc nhập từ khóa ý tưởng.')
       return
@@ -235,13 +338,15 @@ export function NewProjectPage({ aiMode = 'OFFLINE', characters = [], assets = [
         : preferredAspect
       const res = await api.startAutopilot({
         niche: nicheText,
-        seed_idea: seedIdea.trim(),
+        seed_idea: (seedOverride ?? seedIdea).trim(),
         aspect: effectiveAspect,
         target_seconds: targetMinutes !== null ? Math.max(15, Math.min(3600, Math.round(targetMinutes * 60))) : null,
         story_style: storyStyle,
         preset_id: activePresetId,
         host_character_id: hostCharId || null,
-        cohost_character_id: dialogueMode === 'duo' ? (cohostCharId || null) : null,
+        cohost_character_id: dialogueMode === 'duo' && cohostCharId ? cohostCharId : null,
+        character_render_style: charRenderStyle,
+        visual_theme: selectedVisualTheme !== 'auto' ? selectedVisualTheme : null,
         quality: apQuality,
         visual_strategy: apVisual,
         voice_mode: apVoice,
@@ -262,7 +367,8 @@ export function NewProjectPage({ aiMode = 'OFFLINE', characters = [], assets = [
     setRendererMode(p.renderer_mode)
     setStyleBible(p.style_bible)
     setAspect(p.aspect)
-    setDialogueMode(p.speakers.length >= 2 ? 'duo' : 'single')
+    setDialogueMode('single')
+    setCohostCharId('')
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -358,7 +464,7 @@ export function NewProjectPage({ aiMode = 'OFFLINE', characters = [], assets = [
               <button
                 key={chip}
                 type="button"
-                onClick={() => setSelectedNiche(chip)}
+                onClick={() => handlePickNicheChip(chip)}
                 className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${active
                   ? 'border-primary bg-primary text-primary-foreground shadow-sm'
                   : 'border-border bg-background hover:bg-muted'
@@ -370,7 +476,134 @@ export function NewProjectPage({ aiMode = 'OFFLINE', characters = [], assets = [
           })}
         </div>
 
-        <div className="grid gap-3 md:grid-cols-[1fr_11rem]">
+        {/* AI 10 TOPIC IDEAS BRAINSTORMER */}
+        <div className="space-y-3 rounded-xl border border-border/80 bg-background/80 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                <Lightbulb size={15} className="text-amber-500" />
+                Gợi ý 10 nội dung cuốn hút cho: <span className="text-primary">{ideasNicheLabel || selectedNiche}</span>
+              </span>
+              {ideasModel && (
+                <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  {ideasModel}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={ideasBusy || !isAiActive(aiMode)}
+                onClick={() => void fetchTopicIdeas(selectedNiche, { refresh: ideaSuggestions.length > 0 })}
+              >
+                <RefreshCw size={13} className={ideasBusy ? 'animate-spin' : ''} />
+                {ideasBusy
+                  ? 'AI đang nghĩ 10 nội dung...'
+                  : ideaSuggestions.length > 0
+                    ? 'Làm mới 10 ý tưởng khác'
+                    : 'AI Gợi ý 10 nội dung ngay'}
+              </Button>
+            </div>
+          </div>
+
+          {ideasErr && (
+            <p className="rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400">
+              {ideasErr}
+            </p>
+          )}
+
+          {ideasBusy && (
+            <div className="grid gap-2 sm:grid-cols-2">
+              {Array.from({ length: 10 }, (_, idx) => (
+                <div
+                  key={idx}
+                  className="h-20 animate-pulse rounded-xl border border-border/70 bg-muted/50 p-3"
+                />
+              ))}
+            </div>
+          )}
+
+          {!ideasBusy && ideaSuggestions.length === 0 && !ideasErr && (
+            <p className="text-xs text-muted-foreground">
+              {isAiActive(aiMode)
+                ? 'Bấm vào bất kỳ chủ đề nào ở trên (hoặc bấm "AI Gợi ý 10 nội dung ngay") để AI lên ngay 10 ý tưởng video Nhật hút người xem cho bạn chọn.'
+                : 'Hãy bật CLI Agent (Claude / AGY / Codex) hoặc Gemini API ở mục Cài đặt để AI tự gợi ý 10 nội dung theo chủ đề.'}
+            </p>
+          )}
+
+          {!ideasBusy && ideaSuggestions.length > 0 && (
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              {ideaSuggestions.map((idea, idx) => {
+                const isSelected = selectedIdeaId === idea.id
+                return (
+                  <div
+                    key={`${idea.id}-${idx}`}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => handleSelectIdeaCard(idea)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        handleSelectIdeaCard(idea)
+                      }
+                    }}
+                    className={`group flex cursor-pointer flex-col justify-between gap-1.5 rounded-xl border p-3 text-left transition ${
+                      isSelected
+                        ? 'border-primary bg-primary/10 ring-2 ring-primary/30'
+                        : 'border-border bg-card/85 hover:border-primary/45 hover:bg-muted/35'
+                    }`}
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                        <div className="flex items-center gap-1.5">
+                          <span className={`inline-flex h-5 min-w-5 items-center justify-center rounded-md px-1 font-mono font-bold ${isSelected ? 'bg-primary text-primary-foreground' : 'bg-muted text-foreground'}`}>
+                            {String(idx + 1).padStart(2, '0')}
+                          </span>
+                          <span className="rounded-full bg-amber-500/15 px-2 py-0.5 font-semibold text-amber-700 dark:text-amber-300">
+                            {idea.angle_tag}
+                          </span>
+                          <span className="text-muted-foreground">~{idea.estimated_minutes}p</span>
+                        </div>
+                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-semibold text-emerald-700 dark:text-emerald-300">
+                          CTR {idea.ctr_score}
+                        </span>
+                      </div>
+                      <p className="text-xs font-semibold leading-snug text-foreground">{idea.title_vi}</p>
+                      <p className="line-clamp-1 text-[11px] font-medium text-primary/90" lang="ja">{idea.title_ja}</p>
+                      {idea.hook_vi && (
+                        <p className="line-clamp-2 text-[11px] leading-relaxed text-muted-foreground">{idea.hook_vi}</p>
+                      )}
+                    </div>
+
+                    {isSelected && (
+                      <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-primary/20 pt-2">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary">
+                          <Check size={13} /> Đã chọn nội dung này
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={apBusy || aiBusy || !isAiActive(aiMode)}
+                          onClick={e => {
+                            e.stopPropagation()
+                            void handleStartAutopilot((idea.seed_prompt || idea.title_vi).trim())
+                          }}
+                          className="h-7 px-2.5 text-[11px]"
+                        >
+                          <Rocket size={12} /> Chạy Autopilot A → Z ngay
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="grid gap-2.5 md:grid-cols-[1fr_auto_11rem]">
           <input
             type="text"
             value={seedIdea}
@@ -378,6 +611,19 @@ export function NewProjectPage({ aiMode = 'OFFLINE', characters = [], assets = [
             placeholder="Hoặc gõ ngách / từ khóa riêng của bạn (tùy chọn, vd: Vì sao người Nhật hay giữ im lặng trên tàu điện?)"
             className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
           />
+          <Button
+            type="button"
+            variant="outline"
+            disabled={ideasBusy || !isAiActive(aiMode) || !seedIdea.trim()}
+            onClick={() => {
+              const custom = seedIdea.trim()
+              setSelectedNiche(custom)
+              void fetchTopicIdeas(custom, { refresh: true })
+            }}
+            title="Dùng từ khóa bạn vừa gõ để AI gợi ý 10 nội dung riêng"
+          >
+            <Lightbulb size={14} /> Gợi ý 10 ý từ từ khóa này
+          </Button>
           <select
             value={preferredAspect}
             onChange={e => setPreferredAspect(e.target.value as 'auto' | '16:9' | '9:16')}
@@ -456,31 +702,93 @@ export function NewProjectPage({ aiMode = 'OFFLINE', characters = [], assets = [
           </label>
         </div>
 
-        {/* UPFRONT VISUAL CHARACTER CAST PICKER (2.5D STUDIO ROSTER) */}
+        {/* 18 VIDEO GENRES & AESTHETIC STYLES (VINTAGE / RETRO / NOIR / WASHI / MODERN) */}
+        <div className="space-y-2 rounded-xl border border-border/80 bg-background/75 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+              <Film size={14} className="text-primary" /> Thể loại & Phong cách Thẩm mỹ Video (18 Phong cách):
+            </span>
+            <select
+              value={selectedVisualTheme}
+              onChange={e => setSelectedVisualTheme(e.target.value as VisualThemeId)}
+              className="rounded-lg border border-border bg-background px-2.5 py-1 text-xs font-medium"
+            >
+              <option value="auto">🎲 Tự đổi phong cách mới mỗi video (Auto 18 thể loại)</option>
+              {VISUAL_THEME_LIST.map(th => (
+                <option key={th.id} value={th.id}>{th.label}</option>
+              ))}
+            </select>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {FEATURED_GENRE_CHIPS.map(g => (
+              <button
+                key={g.id}
+                type="button"
+                onClick={() => setSelectedVisualTheme(g.id)}
+                className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                  selectedVisualTheme === g.id
+                    ? 'border-primary bg-primary text-primary-foreground shadow-sm'
+                    : 'border-border bg-background hover:border-primary/40 hover:bg-muted'
+                }`}
+              >
+                {g.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* UPFRONT VISUAL CHARACTER CAST PICKER (SINGLE-HOST DEFAULT + 2D / 3D SELECTABLE) */}
         {characters.length > 0 && (
           <div className="space-y-2.5 rounded-xl border border-border/80 bg-background/75 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
-                  <Users size={14} className="text-primary" /> Chọn Nhân vật Dẫn chuyện (2.5D Studio):
+                  <Users size={14} className="text-primary" /> Nhân vật Dẫn chuyện (Chỉ dùng 1 MC gọn đẹp):
                 </span>
+                <div className="inline-flex items-center rounded-full border border-primary/40 bg-muted/60 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setCharRenderStyle('2d')}
+                    className={`rounded-full px-2.5 py-0.5 text-xs font-semibold transition ${
+                      charRenderStyle === '2d' ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    🎨 Dạng 2D Anime
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCharRenderStyle('3d')}
+                    className={`rounded-full px-2.5 py-0.5 text-xs font-semibold transition ${
+                      charRenderStyle === '3d' ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    🧊 Dạng 3D Stylized
+                  </button>
+                </div>
                 <button
                   type="button"
-                  onClick={() => { setDialogueMode('single'); setPickingSlot('host') }}
+                  onClick={() => { setDialogueMode('single'); setCohostCharId(''); setPickingSlot('host') }}
                   className={`rounded-full border px-2.5 py-0.5 font-medium transition ${
-                    dialogueMode === 'single' ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-background hover:bg-muted'
+                    dialogueMode === 'single' ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-border bg-background hover:bg-muted'
                   }`}
                 >
-                  1 MC Dẫn chính
+                  ✓ Chỉ 1 Nhân vật (Mặc định)
                 </button>
                 <button
                   type="button"
-                  onClick={() => { setDialogueMode('duo'); setPickingSlot('cohost') }}
+                  onClick={() => {
+                    setDialogueMode('duo')
+                    if (!cohostCharId && characters.length > 1) {
+                      const alt = characters.find(c => c.id !== hostCharId)
+                      if (alt) setCohostCharId(alt.id)
+                    }
+                    setPickingSlot('cohost')
+                  }}
                   className={`rounded-full border px-2.5 py-0.5 font-medium transition ${
-                    dialogueMode === 'duo' ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-background hover:bg-muted'
+                    dialogueMode === 'duo' ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-background text-muted-foreground hover:bg-muted'
                   }`}
                 >
-                  2 Nhân vật Đối thoại (掛け合い)
+                  Tùy chọn 2 Nhân vật
                 </button>
                 {dialogueMode === 'duo' && (
                   <span className="inline-flex items-center gap-1 rounded-lg bg-muted px-2 py-0.5 text-[11px]">
@@ -506,22 +814,25 @@ export function NewProjectPage({ aiMode = 'OFFLINE', characters = [], assets = [
                 href="#characters"
                 className="text-xs font-medium text-primary hover:underline"
               >
-                + Thiết kế / AI tạo nhân vật riêng →
+                + Thiết kế / AI tạo nhân vật 2D·3D riêng →
               </a>
             </div>
             <div className="flex gap-2.5 overflow-x-auto pb-1">
               {characters.map(ch => {
                 const isHost = ch.id === hostCharId
                 const isCohost = dialogueMode === 'duo' && ch.id === cohostCharId
-                const roleTag = isHost && isCohost ? 'MC + Bạn dẫn' : isHost ? 'MC Chính' : isCohost ? 'Bạn dẫn' : null
+                const roleTag = isHost && isCohost ? 'MC + Bạn dẫn' : isHost ? `MC (${charRenderStyle.toUpperCase()})` : isCohost ? 'Bạn dẫn' : null
                 return (
                   <MiniAvatarCard
                     key={ch.id}
                     character={ch}
                     assetUrls={assetUrls}
+                    renderStyle={charRenderStyle}
                     roleTag={roleTag}
                     selected={isHost || isCohost}
                     onClick={() => {
+                      const chCfg = (ch.config ?? {}) as Record<string, unknown>
+                      if (chCfg.render_style === '3d') setCharRenderStyle('3d')
                       if (dialogueMode === 'single' || pickingSlot === 'host') {
                         setHostCharId(ch.id)
                         if (dialogueMode === 'duo') setPickingSlot('cohost')

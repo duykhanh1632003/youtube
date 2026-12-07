@@ -313,3 +313,16 @@ Chromium dùng font Nhật của hệ điều hành vì không tìm thấy Noto 
   - `npm --prefix frontend run build`: **`tsc --noEmit && vite build` passed**.
   - `node frontend/render.mjs test fixtures/demo_m1.json`: **Passed (T10 deterministic)**.
   - Kiểm tra trực quan 6 khung hình 1080p render thật: `docs/v10-frames/v10_duo_dashboard.png`, `v10_map_atlas.png`, `v10_chapter_bumper.png`, `v10_versus_mascots.png`, `v10_quote_portrait.png`, `v10_roadmap_cast.png`.
+
+
+## Nâng cấp v11 & v12 — AI Gợi Ý 10 Ý Tưởng Theo Chủ Đề, Character Engine v4 (Tóc Đa Lọn · 2D Anime & 3D Stylized Tùy Chọn), Khóa 1 Nhân Vật Duy Nhất & 18 Phong Cách Video (Vintage 16mm / VHS / Báo Cổ / Noir / Washi) (07/12/2026)
+- **Mục tiêu đạt được**:
+  1. **AI Gợi ý 10 Nội dung / Ý tưởng mới mỗi khi bấm Chủ đề (`POST /api/projects/ai-suggest-ideas`, `NewProjectPage.tsx`)**:
+     - Tự động đề xuất 10 góc tiếp cận mới lạ theo chủ đề kèm nút **Làm mới 10 ý tưởng khác** chống trùng (`exclude_titles` + `refresh_nonce`) và khởi chạy Autopilot 1-Click.
+  2. **Khóa Quy tắc Mặc định Chỉ Dùng 1 Nhân vật Duy nhất (`backend/main.py`, `autopilot_service.py`, `longform_service.py`, `prompts.py`, `NewProjectPage.tsx`, `StoryboardEditor.tsx`)**:
+     - Chặn hoàn toàn việc AI Autofill / Autopilot / Storyboard tự ý sinh 2 nhân vật gây rối mắt; tự động cắt về 1 MC duy nhất (`characters[:1]`) và đổi `dialogue_duo` sang bố cục 1 MC.
+  3. **Character Engine v4 — Tóc Đa Lọn, Khuôn mặt Tỉ lệ Vàng, Tay áo Cổ Sơ mi & 2 Chế độ `🎨 2D Anime` / `🧊 3D Stylized` (`renderer/v2/characters.ts`, `backend/db.py`, `CharactersPage.tsx`)**:
+     - Viết lại toàn bộ phần tóc tách 5–7 lọn mềm mại (`束感 / Taba-kan` + tóc mai ôm má che vành tai + lọn `Ahoge` đàn hồi + vệt sáng `Angel Ring`), khuôn mặt V-line mềm, lông mi vuốt đuôi có độ dày chuyển tiếp, khẩu hình tiếng Nhật `A-I-U-E-O` mượt 5-tap Gaussian và tay áo thuôn có cổ sơ mi trắng + ngón tay chỉ bảng tự nhiên.
+     - Hỗ trợ chuyển đổi tức thì bất kỳ nhân vật nào (hoặc toàn video) giữa **2D Anime Illustration** và **3D Stylized Clay/Nendoroid PBR** (không viền đen, shader khối cầu 3 chiều, Rim Light, Ambient Occlusion, mắt thủy tinh 3D), nâng thư viện lên **16 nhân vật Studio (2D + 3D)**.
+  4. **18 Phong cách & Thể loại Thẩm mỹ Video kèm Chất liệu Điện ảnh (`renderer/v2/themes.ts`, `renderer/v2/templates.ts`, `longform_service.py`)**:
+     - Mở rộng lên **18 phong cách** (`vintage_16mm_film`, `retro_press_archive`, `vhs_90s_analog`, `ghibli_watercolor_storybook`, `noir_detective_cinema`, `ukiyoe_washi_japan`, `blueprint_engineering`, `chalkboard_classroom` + 10 phong cách Editorial/Khoa học) kèm bộ lọc màu & lớp phủ hạt phim 16mm, chấm in Halftone, sọc CRT VHS, loang màu nước, sóng Washi Nhật, lưới CAD Blueprint, bụi phấn và cơ chế **Cross-Video Memory** tự đổi mới phong cách qua từng video.

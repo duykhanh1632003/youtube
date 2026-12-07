@@ -19,6 +19,7 @@ import type {
   RewriteResult,
   RewriteSceneItem,
   Stage,
+  TopicIdeaSuggestion,
   TtsSpeakerOption,
   WatchlistChannel,
   WebMediaCandidate,
@@ -146,6 +147,8 @@ export const api = {
     preset_id?: string
     host_character_id?: string | null
     cohost_character_id?: string | null
+    character_render_style?: '2d' | '3d' | null
+    visual_theme?: string | null
     auto_create?: boolean
     bypass_cache?: boolean
   }) =>
@@ -154,6 +157,20 @@ export const api = {
       project: Project | null
       meta: { cached: boolean; model: string; input_tokens: number; output_tokens: number }
     }>('/api/projects/ai-autofill', { method: 'POST', body: JSON.stringify(body) }),
+  suggestTopicIdeas: (body: {
+    niche: string
+    story_style?: string
+    aspect?: '16:9' | '9:16' | null
+    count?: number
+    exclude_titles?: string[]
+    refresh_nonce?: number
+    bypass_cache?: boolean
+  }) =>
+    apiJson<{
+      niche: string
+      ideas: TopicIdeaSuggestion[]
+      meta: { cached: boolean; model: string; input_tokens: number; output_tokens: number }
+    }>('/api/projects/ai-suggest-ideas', { method: 'POST', body: JSON.stringify(body) }),
   startAutopilot: (body: {
     niche: string
     seed_idea?: string
@@ -163,6 +180,8 @@ export const api = {
     preset_id?: string
     host_character_id?: string | null
     cohost_character_id?: string | null
+    character_render_style?: '2d' | '3d' | null
+    visual_theme?: string | null
     quality?: 'draft_720p' | 'standard_1080p' | 'high_1080p'
     visual_strategy?: 'web_evidence_hybrid' | 'web_plus_ai' | 'template_only' | 'ai_images'
     allow_share_alike?: boolean
@@ -313,6 +332,7 @@ export const api = {
       host_character_id: string
       cohost_character_id?: string | null
       voice_mode?: 'edge_tts' | 'macos_say'
+      render_style?: '2d' | '3d' | null
     },
   ) =>
     apiJson<{ project: Project; host: CustomCharacter; cohost: CustomCharacter | null; updated_scenes: number }>(

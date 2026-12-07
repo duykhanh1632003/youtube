@@ -373,6 +373,7 @@ def build_speakers_from_cast(
             "volume": 1.0,
             "default_sprite_asset_id": cfg.get("sprite_asset_id"),
             "custom_character_id": ch_obj["id"] if ch_obj else None,
+            "render_style": cfg.get("render_style") if cfg.get("render_style") in ("2d", "3d") else None,
         }
 
     has_duo = bool(cohost_char) or dialogue_mode == "duo"
@@ -390,9 +391,13 @@ def make_scene_character_from_custom(
     y: float = 0.68,
     facing: str = "left",
     scale: float = 1.04,
+    render_style: str | None = None,
 ) -> dict[str, Any]:
     cfg = dict(custom_char.get("config") or {})
     cfg["archetype"] = custom_char.get("archetype") or cfg.get("archetype") or "vtuber_anime"
+    resolved_style = render_style if render_style in ("2d", "3d") else (cfg.get("render_style") if cfg.get("render_style") in ("2d", "3d") else None)
+    if resolved_style:
+        cfg["render_style"] = resolved_style
     return {
         "id": speaker_id,
         "rig_id": "custom_avatar",
@@ -411,6 +416,7 @@ def make_scene_character_from_custom(
         "accessory": "none",
         "travel": 0.0,
         "emotion": "neutral",
+        "render_style": resolved_style,
     }
 
 
@@ -420,6 +426,7 @@ def apply_cast_to_project(
     host_character_id: str,
     cohost_character_id: str | None = None,
     voice_mode: str = "edge_tts",
+    render_style: str | None = None,
 ) -> dict[str, Any]:
     project = get_project(project_id)
     if not project:
@@ -435,6 +442,9 @@ def apply_cast_to_project(
         dialogue_mode="duo" if cohost_char else "single",
         voice_mode=voice_mode,
     )
+    if render_style in ("2d", "3d"):
+        for sp in speakers:
+            sp["render_style"] = render_style
     patch: dict[str, Any] = {"speakers": speakers}
 
     storyboard = project.get("storyboard")
@@ -445,8 +455,8 @@ def apply_cast_to_project(
             old_chars = sc.get("characters") or []
             on_right = (idx % 2 == 0) or sc.get("template") in {"documentary_evidence_card", "visual_example_split"}
             if cohost_char and (len(old_chars) >= 2 or sc.get("template") == "dialogue_duo" or len(sc.get("dialogue") or []) >= 2):
-                c0 = make_scene_character_from_custom(host_char, speaker_id="main", x=0.25, y=0.68, facing="right", scale=1.02)
-                c1 = make_scene_character_from_custom(cohost_char, speaker_id="assistant", x=0.75, y=0.68, facing="left", scale=1.02)
+                c0 = make_scene_character_from_custom(host_char, speaker_id="main", x=0.25, y=0.68, facing="right", scale=1.02, render_style=render_style)
+                c1 = make_scene_character_from_custom(cohost_char, speaker_id="assistant", x=0.75, y=0.68, facing="left", scale=1.02, render_style=render_style)
                 if old_chars:
                     c0["motion"] = old_chars[0].get("motion") or "talk"
                     c0["enter_motion"] = old_chars[0].get("enter_motion") or "slide_left"
@@ -458,6 +468,8 @@ def apply_cast_to_project(
                 sc["characters"] = [c0, c1]
                 sc["events"] = [e for e in (sc.get("events") or []) if e.get("target") in {"main", "assistant"}]
             else:
+                if not cohost_char and sc.get("template") == "dialogue_duo":
+                    sc["template"] = "case_story_spotlight"
                 prev0 = old_chars[0] if old_chars else {}
                 x_pos = float(prev0.get("x") or (0.76 if on_right else 0.24))
                 facing_dir = prev0.get("facing") or ("left" if x_pos >= 0.5 else "right")
@@ -468,6 +480,7 @@ def apply_cast_to_project(
                     y=float(prev0.get("y") or 0.68),
                     facing=facing_dir,
                     scale=float(prev0.get("scale") or 1.04),
+                    render_style=render_style,
                 )
                 if prev0.get("motion"):
                     c0["motion"] = prev0["motion"]

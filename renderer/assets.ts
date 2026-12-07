@@ -1,4 +1,4 @@
-import type { Background, ChartData, Palette, Prop } from './types'
+import type { Background, ChartData, Palette, Prop, TelopStyle } from './types'
 
 type Canvas = CanvasRenderingContext2D
 type Painter = (ctx: Canvas, progress: number) => void
@@ -298,7 +298,7 @@ export function drawJapaneseTelop(
   text: string,
   canvasW: number,
   canvasH: number,
-  style: 'classic' | 'tv_jp' | 'minimal' = 'tv_jp',
+  style: TelopStyle = 'tv_jp',
   palette?: Palette,
 ) {
   const lines = text.split('\n').map(l => l.trim()).filter(Boolean).slice(0, 2)

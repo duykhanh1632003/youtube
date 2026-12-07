@@ -1,4 +1,4 @@
-import type { Character, Palette, ReactionBadge } from '../types'
+import type { Character, Palette, ReactionBadge, TelopStyle } from '../types'
 import { renderAvatarHtml } from './characters'
 import { easeOutBack, escapeHtml, spring } from './easing'
 
@@ -154,11 +154,13 @@ export interface TelopOptions {
   audioEnvelope?: number[]
   kinetic?: boolean
   keywordHighlights?: string[]
+  maxWidthOverride?: number
+  secondaryAccent?: string
 }
 
 export function renderTelopHtml(
   text: string | null | undefined,
-  style: 'classic' | 'tv_jp' | 'minimal',
+  style: TelopStyle,
   w: number,
   h: number,
   palette: Palette,
@@ -166,12 +168,13 @@ export function renderTelopHtml(
 ): string {
   if (!text || !text.trim()) return ''
   const isVert = w < h
-  const fontSize = isVert ? 42 : 45
-  const bottom = isVert ? 148 : 26
-  const maxW = w - 84
+  const fontSize = isVert ? 42 : 43
+  const bottom = isVert ? 148 : 24
+  const maxW = opts.maxWidthOverride ?? (w - 84)
   const lines = text.trim().split('\n').slice(0, 2)
   const longest = Math.max(6, ...lines.map(l => l.length))
-  const svgW = Math.min(maxW, Math.max(520, Math.round(longest * fontSize * 1.06 + 48)))
+  const svgW = Math.min(maxW, Math.max(500, Math.round(longest * fontSize * 1.05 + 48)))
+  const secAcc = opts.secondaryAccent ?? palette.accent
 
   let inner: string
   if (opts.kinetic !== false) {
@@ -198,13 +201,63 @@ export function renderTelopHtml(
     return `<div style="position:absolute; left:50%; bottom:${bottom}px; transform:translateX(-50%); width:${svgW}px; max-width:${maxW}px; z-index:45; pointer-events:none; display:flex; justify-content:center;">${inner}</div>`
   }
 
+  if (style === 'editorial_bar') {
+    return `
+      <div style="
+        position:absolute; left:50%; bottom:${bottom}px; transform:translateX(-50%);
+        z-index:45; min-width:440px; max-width:${maxW}px;
+        padding: 12px 34px; border-radius: 12px;
+        background: rgba(18, 22, 31, 0.94);
+        border-left: 11px solid ${palette.accent};
+        border-top: 2px solid rgba(255,255,255,0.14);
+        box-shadow: 7px 7px 0px rgba(10, 14, 22, 0.82);
+        display:flex; justify-content:center;
+      ">
+        ${inner}
+      </div>
+    `
+  }
+
+  if (style === 'cinema_clean') {
+    return `
+      <div style="
+        position:absolute; left:50%; bottom:${bottom}px; transform:translateX(-50%);
+        z-index:45; min-width:440px; max-width:${maxW}px;
+        padding: 11px 38px; border-radius: 10px;
+        background: linear-gradient(90deg, rgba(8,13,24,0.82) 0%, rgba(12,19,34,0.94) 50%, rgba(8,13,24,0.82) 100%);
+        border-top: 2.5px solid ${palette.accent};
+        border-bottom: 2px solid ${secAcc};
+        box-shadow: 0 14px 34px rgba(0,0,0,0.48);
+        display:flex; justify-content:center;
+      ">
+        ${inner}
+      </div>
+    `
+  }
+
+  if (style === 'glass_pill') {
+    return `
+      <div style="
+        position:absolute; left:50%; bottom:${bottom}px; transform:translateX(-50%);
+        z-index:45; min-width:460px; max-width:${maxW}px;
+        padding: 12px 42px; border-radius: 999px;
+        background: rgba(13, 18, 38, 0.86);
+        border: 2.8px solid ${palette.accent};
+        box-shadow: 0 0 26px ${palette.accent}33, 0 14px 32px rgba(0,0,0,0.48);
+        display:flex; justify-content:center;
+      ">
+        ${inner}
+      </div>
+    `
+  }
+
   const bg = style === 'tv_jp' ? 'rgba(11, 16, 32, 0.88)' : 'rgba(0, 0, 0, 0.76)'
   const border = style === 'tv_jp' ? `3.5px solid ${palette.accent}` : '2px solid rgba(255,255,255,0.22)'
   return `
     <div style="
       position:absolute; left:50%; bottom:${bottom}px; transform:translateX(-50%);
-      z-index:45; min-width:460px; max-width:${maxW}px;
-      padding: 12px 36px; border-radius: 18px;
+      z-index:45; min-width:440px; max-width:${maxW}px;
+      padding: 12px 34px; border-radius: 18px;
       background:${bg}; border:${border};
       box-shadow: 0 12px 32px rgba(0,0,0,0.45);
       display:flex; justify-content:center;
@@ -214,8 +267,39 @@ export function renderTelopHtml(
   `
 }
 
-export function renderChapterHeaderHtml(title: string | null | undefined, channelName: string, palette: Palette): string {
+export function renderChapterHeaderHtml(
+  title: string | null | undefined,
+  channelName: string,
+  palette: Palette,
+  headerStyle: 'pill' | 'editorial_slash' | 'glass_tag' | 'nhk_line' = 'pill',
+  secondaryAccent = '#38BDF8',
+): string {
   if (!title && !channelName) return ''
+  if (headerStyle === 'editorial_slash') {
+    return `
+      <div style="position:absolute; left:34px; top:22px; z-index:35; display:flex; align-items:center; gap:10px;">
+        ${channelName ? `<div style="background:${palette.accent}; color:#111827; padding:5px 15px; border-radius:6px; font-weight:900; font-size:19px; box-shadow:4px 4px 0 #111827;">${escapeHtml(channelName)}</div>` : ''}
+        ${title ? `<div style="background:rgba(20,25,35,0.94); color:#FAF8F2; border-left:6px solid ${secondaryAccent}; padding:6px 18px; border-radius:6px; font-weight:800; font-size:21px; box-shadow:4px 4px 0 rgba(0,0,0,0.35);">${escapeHtml(title)}</div>` : ''}
+      </div>
+    `
+  }
+  if (headerStyle === 'glass_tag') {
+    return `
+      <div style="position:absolute; left:34px; top:22px; z-index:35; display:flex; align-items:center; gap:10px;">
+        ${channelName ? `<div style="background:rgba(15,23,42,0.85); color:${palette.accent}; border:2px solid ${palette.accent}; padding:5px 18px; border-radius:999px; font-weight:900; font-size:19px; box-shadow:0 0 18px ${palette.accent}33;">✦ ${escapeHtml(channelName)}</div>` : ''}
+        ${title ? `<div style="background:rgba(15,23,42,0.78); color:#F8FAFC; border:1.5px solid rgba(255,255,255,0.22); padding:6px 20px; border-radius:999px; font-weight:800; font-size:21px;">${escapeHtml(title)}</div>` : ''}
+      </div>
+    `
+  }
+  if (headerStyle === 'nhk_line') {
+    return `
+      <div style="position:absolute; left:34px; top:22px; z-index:35; display:flex; align-items:center; gap:12px; background:rgba(12,18,30,0.90); border-bottom:3px solid ${palette.accent}; padding:7px 20px; border-radius:8px;">
+        ${channelName ? `<span style="color:${palette.accent}; font-weight:900; font-size:19px; letter-spacing:0.06em;">${escapeHtml(channelName)}</span>` : ''}
+        ${channelName && title ? `<span style="color:#64748B;">｜</span>` : ''}
+        ${title ? `<span style="color:#F8FAFC; font-weight:800; font-size:21px;">${escapeHtml(title)}</span>` : ''}
+      </div>
+    `
+  }
   return `
     <div style="position:absolute; left:34px; top:22px; z-index:35; display:flex; align-items:center; gap:10px;">
       ${channelName ? `<div style="background:rgba(15,23,42,0.92); color:${palette.accent}; border:2px solid ${palette.accent}; padding:6px 16px; border-radius:10px; font-weight:800; font-size:20px; box-shadow:0 6px 16px rgba(0,0,0,0.25);">${escapeHtml(channelName)}</div>` : ''}
@@ -244,9 +328,25 @@ export function renderCharacterSpriteHtml(
   mouthAmp: number,
   accent: string,
   durationFrames = 150,
+  speechText = '',
+  audioEnvelope?: number[],
+  phraseProgress = 0.5,
 ): string {
   const assetUrls = typeof assetUrlsOrUrl === 'string'
     ? (ch.sprite_asset_id ? { [ch.sprite_asset_id]: assetUrlsOrUrl } : {})
     : (assetUrlsOrUrl ?? {})
-  return renderAvatarHtml(ch, assetUrls, frame, fps, isSpeaking, dimmed, mouthAmp, accent, durationFrames)
+  return renderAvatarHtml(
+    ch,
+    assetUrls,
+    frame,
+    fps,
+    isSpeaking,
+    dimmed,
+    mouthAmp,
+    accent,
+    durationFrames,
+    speechText,
+    audioEnvelope,
+    phraseProgress,
+  )
 }

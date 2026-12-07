@@ -65,6 +65,7 @@ from backend.pipeline_schemas import (
     ReviewSchema,
     ScriptSchema,
     SeoSchema,
+    TopicIdeasSchema,
 )
 from backend.prompts import Stage, build_stage_prompt
 from backend.providers.ai_router import resolve_provider_for_role, stage_to_role
@@ -486,6 +487,7 @@ class ApplyCastRequest(BaseModel):
     host_character_id: str = Field(min_length=1, max_length=64)
     cohost_character_id: str | None = Field(default=None, max_length=64)
     voice_mode: Literal["edge_tts", "macos_say"] = "edge_tts"
+    render_style: Literal["2d", "3d"] | None = None
 
 
 @app.post("/api/projects/{project_id}/apply-cast")
@@ -500,6 +502,7 @@ def api_apply_project_cast(project_id: str, body: ApplyCastRequest):
             host_character_id=body.host_character_id,
             cohost_character_id=body.cohost_character_id,
             voice_mode=body.voice_mode,
+            render_style=body.render_style,
         )
     except CharacterAiError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
@@ -742,6 +745,8 @@ def api_create_project(body: ProjectCreate):
             cohost_cid,
             dialogue_mode="duo" if cohost_cid else "single",
         )
+    elif not payload.get("speakers"):
+        payload["speakers"] = build_speakers_from_cast("char_vtuber_aoi", None, dialogue_mode="single")
     return create_project(payload)
 
 
@@ -759,6 +764,8 @@ class ProjectAutofillRequest(BaseModel):
     preset_id: str = Field(default="", max_length=60)
     host_character_id: str | None = Field(default=None, max_length=64)
     cohost_character_id: str | None = Field(default=None, max_length=64)
+    character_render_style: Literal["2d", "3d"] | None = None
+    visual_theme: str | None = Field(default=None, max_length=64)
     auto_create: bool = False
     bypass_cache: bool = False
 
@@ -790,7 +797,7 @@ def api_ai_autofill_project(body: ProjectAutofillRequest):
         '  "renderer_mode": "v2_template",\n'
         '  "aspect": "16:9 hoặc 9:16",\n'
         '  "target_seconds": 180,\n'
-        '  "dialogue_mode": "single hoặc duo",\n'
+        '  "dialogue_mode": "single",\n'
         '  "style_bible": "English visual style prompt for consistent anime/3D editorial art, no embedded text",\n'
         '  "source_notes": "Gợi ý hướng dẫn chứng / nghiên cứu hoặc ví dụ thực tế Nhật Bản"\n'
         "}\n\n"
@@ -821,20 +828,19 @@ def api_ai_autofill_project(body: ProjectAutofillRequest):
         if body.aspect == "9:16" and body.target_seconds is None and int(idea.get("target_seconds", 180)) > 90:
             idea["target_seconds"] = 55
 
+    # Strictly lock single-host mode unless creator explicitly picked a cohost
+    idea["dialogue_mode"] = "duo" if body.cohost_character_id else "single"
+
     created_project = None
     if body.auto_create:
-        if body.host_character_id or body.cohost_character_id:
-            speakers = build_speakers_from_cast(
-                body.host_character_id,
-                body.cohost_character_id,
-                dialogue_mode="duo" if body.cohost_character_id else str(idea.get("dialogue_mode") or "single"),
-            )
-        else:
-            speakers = build_speakers_from_cast(
-                "char_vtuber_aoi",
-                "char_student_hinata" if idea.get("dialogue_mode") == "duo" else None,
-                dialogue_mode=str(idea.get("dialogue_mode") or "single"),
-            )
+        speakers = build_speakers_from_cast(
+            body.host_character_id or "char_vtuber_aoi",
+            body.cohost_character_id if body.cohost_character_id else None,
+            dialogue_mode="duo" if body.cohost_character_id else "single",
+        )
+        if body.character_render_style in ("2d", "3d"):
+            for sp in speakers:
+                sp["render_style"] = body.character_render_style
         proj_payload = ProjectCreate(
             title=idea["title"],
             topic=idea["topic"],
@@ -863,6 +869,93 @@ def api_ai_autofill_project(body: ProjectAutofillRequest):
     }
 
 
+class SuggestTopicIdeasRequest(BaseModel):
+    niche: str = Field(min_length=1, max_length=200)
+    story_style: Literal["science_explainer", "life_psychology", "book_framework", "career_finance", "balanced"] = "science_explainer"
+    aspect: Literal["16:9", "9:16"] | None = None
+    count: int = Field(default=10, ge=5, le=12)
+    exclude_titles: list[str] = Field(default_factory=list, max_length=40)
+    refresh_nonce: int = Field(default=0, ge=0, le=100000)
+    bypass_cache: bool = False
+
+
+@app.post("/api/projects/ai-suggest-ideas")
+def api_ai_suggest_topic_ideas(body: SuggestTopicIdeasRequest):
+    niche_txt = body.niche.strip()
+    is_shorts = body.aspect == "9:16" or "9:16" in niche_txt or "shorts" in niche_txt.lower()
+    format_hint = (
+        "Định dạng YouTube Shorts 9:16 (thời lượng gợi ý 1 phút, câu mở đầu sốc/nhanh trong 3 giây đầu)."
+        if is_shorts
+        else "Định dạng Video dài 16:9 chuẩn YouTube Nhật (thời lượng gợi ý 5–15 phút, giàu ví dụ thực tế & cơ chế sâu)."
+    )
+    exclude_clean = [t.strip()[:120] for t in body.exclude_titles if t and t.strip()][:30]
+    exclude_block = (
+        "\n- TUYỆT ĐỐI KHÔNG lặp lại hoặc gần giống các ý tưởng đã gợi ý trước đây:\n"
+        + "\n".join(f"  * {t}" for t in exclude_clean)
+        if exclude_clean
+        else ""
+    )
+    nonce_hint = f"\n- Phiên làm mới #{body.refresh_nonce}: hãy đổi hoàn toàn góc tiếp cận sang những câu chuyện, hiện tượng, thí nghiệm và nghịch lý mới lạ hơn." if body.refresh_nonce > 0 else ""
+
+    prompt = (
+        "Bạn là Giám đốc Nội dung YouTube thị trường Nhật Bản (kiểu Kurzgesagt / NHK / フェルミ漫画大学 / リベ大).\n"
+        f"Creator vừa chọn CHỦ ĐỀ: \"{niche_txt}\" (Phong cách kể chuyện: {body.story_style}).\n"
+        f"{format_hint}\n"
+        f"Hãy đề xuất ĐÚNG {body.count} ý tưởng nội dung video KHÁC BIỆT HOÀN TOÀN, có chiều sâu, có móc câu tò mò cực mạnh (CTR cao), xoay vòng đa dạng góc tiếp cận (Nghịch lý, Thí nghiệm nổi tiếng, Tình huống đời thường あるある, So sánh NG vs OK, Bí ẩn khoa học/lịch sử có thật, Mẹo thực chiến).\n"
+        + exclude_block
+        + nonce_hint
+        + "\n\nTrả về CHỈ MỘT JSON hợp lệ khớp TopicIdeasSchema:\n"
+        "{\n"
+        f'  "niche": "{niche_txt}",\n'
+        '  "ideas": [\n'
+        "    {\n"
+        '      "id": "idea_1",\n'
+        '      "title_vi": "Tiêu đề hấp dẫn tiếng Việt rõ ràng để creator chọn nhanh (8-18 từ)",\n'
+        '      "title_ja": "Tiêu đề YouTube tiếng Nhật hút click (vd: 【脳科学】なぜ寝る前のスマホは...)",\n'
+        '      "hook_vi": "1 câu giải thích góc nhìn độc đáo & ví dụ thực tế sẽ đưa vào video",\n'
+        '      "angle_tag": "Nghịch lý | Thí nghiệm | Đời thường | NG vs OK | Lịch sử thật | Khoa học não bộ",\n'
+        '      "seed_prompt": "Câu mô tả chi tiết 1-2 câu làm đầu vào tạo kịch bản video cho ý tưởng này",\n'
+        '      "estimated_minutes": 8,\n'
+        '      "ctr_score": 92\n'
+        "    }\n"
+        "  ]\n"
+        "}"
+    )
+
+    provider = resolve_provider_for_role("script")
+    try:
+        res = provider.generate_structured(
+            stage="outline",
+            prompt=prompt,
+            schema_cls=TopicIdeasSchema,
+            bypass_cache=body.bypass_cache or body.refresh_nonce > 0 or bool(exclude_clean),
+        )
+    except GeminiError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    raw_ideas = list((res.get("data") or {}).get("ideas") or [])
+    normalized: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_ideas[: body.count], start=1):
+        d = dict(item)
+        d["id"] = f"idea_{idx}"
+        if not d.get("seed_prompt"):
+            d["seed_prompt"] = f"{d.get('title_vi', '')}. {d.get('hook_vi', '')}".strip()
+        if is_shorts:
+            d["estimated_minutes"] = 1
+        normalized.append(d)
+
+    return {
+        "niche": niche_txt,
+        "ideas": normalized,
+        "meta": {
+            "cached": bool(res.get("cached", False)),
+            "model": str(res.get("model", "")),
+            "input_tokens": int(res.get("input_tokens") or 0),
+            "output_tokens": int(res.get("output_tokens") or 0),
+        },
+    }
+
+
 class AutopilotStartRequest(BaseModel):
     niche: str = Field(min_length=1, max_length=200)
     seed_idea: str = Field(default="", max_length=400)
@@ -872,6 +965,8 @@ class AutopilotStartRequest(BaseModel):
     preset_id: str = Field(default="", max_length=60)
     host_character_id: str | None = Field(default=None, max_length=64)
     cohost_character_id: str | None = Field(default=None, max_length=64)
+    character_render_style: Literal["2d", "3d"] | None = None
+    visual_theme: str | None = Field(default=None, max_length=64)
     quality: Literal["draft_720p", "standard_1080p", "high_1080p"] = "standard_1080p"
     visual_strategy: Literal["web_evidence_hybrid", "web_plus_ai", "template_only", "ai_images"] = "template_only"
     allow_share_alike: bool = True

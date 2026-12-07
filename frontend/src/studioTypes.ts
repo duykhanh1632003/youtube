@@ -530,3 +530,14 @@ export interface ProjectIdea {
   style_bible: string
   source_notes: string
 }
+
+export interface TopicIdeaSuggestion {
+  id: string
+  title_vi: string
+  title_ja: string
+  hook_vi: string
+  angle_tag: string
+  seed_prompt: string
+  estimated_minutes: number
+  ctr_score: number
+}

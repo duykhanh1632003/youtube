@@ -1,7 +1,7 @@
 import { MessageSquarePlus, Plus, Save, Sparkles, Trash2, Upload, Users, Wand2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { renderAvatarHtml } from '../../../renderer/v2/characters'
-import type { Character, Emotion, Motion, RigId } from '../../../renderer/types'
+import type { Character, CharacterFraming, CharacterRenderStyle, Emotion, Motion, RigId } from '../../../renderer/types'
 import { api } from '../api'
 import { Button } from '../components/ui/button'
 import { aiModeBadge, isAiActive, type AiMode, type AssetItem, type CustomCharacter } from '../studioTypes'
@@ -55,6 +55,7 @@ export function CharactersPage({ characters, assets, aiMode, onReload }: Props) 
   const [selectedId, setSelectedId] = useState<string>('')
   const [name, setName] = useState('Nhân vật mới')
   const [archetype, setArchetype] = useState<CustomCharacter['archetype']>('vtuber_anime')
+  const [renderStyle, setRenderStyle] = useState<CharacterRenderStyle>('2d')
   const [hairStyle, setHairStyle] = useState('bob')
   const [hairColor, setHairColor] = useState('#1E293B')
   const [skinColor, setSkinColor] = useState('#FFE4D1')
@@ -82,13 +83,14 @@ export function CharactersPage({ characters, assets, aiMode, onReload }: Props) 
   const [testSpeak, setTestSpeak] = useState(true)
   const [previewEmotion, setPreviewEmotion] = useState<Emotion>('happy')
   const [previewMotion, setPreviewMotion] = useState<Motion>('talk')
+  const [previewFraming, setPreviewFraming] = useState<CharacterFraming>('vtuber_bust')
   const [frameTick, setFrameTick] = useState(0)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
 
   useEffect(() => {
-    const t = window.setInterval(() => setFrameTick(v => v + 1), 85)
+    const t = window.setInterval(() => setFrameTick(v => v + 1), 33)
     return () => window.clearInterval(t)
   }, [])
 
@@ -97,6 +99,7 @@ export function CharactersPage({ characters, assets, aiMode, onReload }: Props) 
     if (charId !== undefined) setSelectedId(charId)
     if (charName !== undefined) setName(charName)
     setArchetype(charArchetype)
+    setRenderStyle(cfg.render_style === '3d' ? '3d' : '2d')
     setHairStyle(String(cfg.hair_style ?? 'bob'))
     setHairColor(String(cfg.hair_color ?? '#1E293B'))
     setSkinColor(String(cfg.skin_color ?? '#FFE4D1'))
@@ -147,12 +150,15 @@ export function CharactersPage({ characters, assets, aiMode, onReload }: Props) 
       accessory: accessory as Character['accessory'],
       travel: 0,
       emotion: previewEmotion,
+      framing: previewFraming,
+      render_style: renderStyle,
       sprite_asset_id: spriteId,
       blink_asset_id: blinkId,
       mouth_open_asset_id: mouthId,
       expression_sprites: exprSprites,
       avatar_config: {
         archetype,
+        render_style: renderStyle,
         hair_style: hairStyle,
         hair_color: hairColor,
         skin_color: skinColor,
@@ -168,9 +174,11 @@ export function CharactersPage({ characters, assets, aiMode, onReload }: Props) 
         custom_svg_parts: customSvgParts,
       },
     }
-    const amp = testSpeak ? (0.3 + 0.6 * Math.abs(Math.sin(frameTick * 0.6))) : 0
-    return renderAvatarHtml(mockChar, assetUrls, frameTick, 12, testSpeak, false, amp, accentColor)
-  }, [archetype, hairStyle, hairColor, skinColor, outfitStyle, outfitColor, accentColor, eyeColor, eyeStyle, facialDetail, accessory, handProp, species, customSvgParts, spriteId, blinkId, mouthId, exprSprites, previewEmotion, previewMotion, testSpeak, frameTick, assetUrls])
+    const demoPhrase = 'こんにちは！今日は脳と心の不思議な仕組みを楽しく解説しますね！'
+    const amp = testSpeak ? (0.28 + 0.52 * (0.5 + 0.5 * Math.sin(frameTick * 0.24))) : 0
+    const phraseProg = (frameTick % 120) / 120
+    return renderAvatarHtml(mockChar, assetUrls, frameTick, 30, testSpeak, false, amp, accentColor, 150, demoPhrase, undefined, phraseProg)
+  }, [archetype, renderStyle, hairStyle, hairColor, skinColor, outfitStyle, outfitColor, accentColor, eyeColor, eyeStyle, facialDetail, accessory, handProp, species, customSvgParts, spriteId, blinkId, mouthId, exprSprites, previewEmotion, previewMotion, previewFraming, testSpeak, frameTick, assetUrls])
 
   const handleSave = async (asNew = false) => {
     if (!name.trim()) return
@@ -184,6 +192,7 @@ export function CharactersPage({ characters, assets, aiMode, onReload }: Props) 
         archetype,
         config: {
           archetype,
+          render_style: renderStyle,
           hair_style: hairStyle,
           hair_color: hairColor,
           skin_color: skinColor,
@@ -364,14 +373,38 @@ export function CharactersPage({ characters, assets, aiMode, onReload }: Props) 
         <div className="grid gap-5 md:grid-cols-[18rem_minmax(0,1fr)] rounded-2xl border border-border bg-card p-5">
           {/* Animated Live Preview */}
           <div className="space-y-3">
-            <div className="flex h-80 items-end justify-center overflow-hidden rounded-2xl border border-border bg-gradient-to-b from-slate-900 to-slate-800 p-4">
-              <div style={{ transform: 'scale(0.68)', transformOrigin: 'bottom center' }} dangerouslySetInnerHTML={{ __html: previewHtml }} />
+            <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-primary/30 bg-primary/5 p-1 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setRenderStyle('2d')}
+                className={`rounded-lg py-1.5 transition ${renderStyle === '2d' ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+              >
+                🎨 Dạng 2D Anime
+              </button>
+              <button
+                type="button"
+                onClick={() => setRenderStyle('3d')}
+                className={`rounded-lg py-1.5 transition ${renderStyle === '3d' ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+              >
+                🧊 Dạng 3D Stylized
+              </button>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex h-80 items-end justify-center overflow-hidden rounded-2xl border border-border bg-gradient-to-b from-slate-900 to-slate-800 px-3 pt-3 pb-0">
+              <div style={{ transform: previewFraming === 'vtuber_bust' ? 'scale(0.84)' : 'scale(0.68)', transformOrigin: 'bottom center' }} dangerouslySetInnerHTML={{ __html: previewHtml }} />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
               <label className="inline-flex items-center gap-1.5">
                 <input type="checkbox" checked={testSpeak} onChange={e => setTestSpeak(e.target.checked)} />
-                Test nói
+                Lip-Sync AIUEO
               </label>
+              <select
+                value={previewFraming}
+                onChange={e => setPreviewFraming(e.target.value as CharacterFraming)}
+                className="rounded border border-border bg-background px-1.5 py-1"
+              >
+                <option value="vtuber_bust">Bán thân VTuber (Sắc nét)</option>
+                <option value="full_body">Toàn thân IK</option>
+              </select>
               <select
                 value={previewMotion}
                 onChange={e => setPreviewMotion(e.target.value as Motion)}

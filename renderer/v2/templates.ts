@@ -13,6 +13,7 @@ import {
 } from './fx'
 import { renderV2IconSvg } from './icons'
 import { renderTransitionStingerHtml } from './stingers'
+import { renderGenreAtmosphereOverlayHtml, resolveVisualTheme } from './themes'
 
 function isThreeBacked(scene: Scene): boolean {
   const tpl = scene.template ?? ''
@@ -143,6 +144,9 @@ function renderBackgroundLayer(scene: Scene, runtime: V2StageRuntime, frame: num
     `
   }
 
+  const theme = resolveVisualTheme(runtime.visualTheme, `${runtime.channelName}:${runtime.variantSeed ?? 0}`)
+  const envSeed = (runtime.variantSeed ?? 0) + theme.envVariant
+
   return `
     <div style="position:absolute; inset:0; overflow:hidden;">
       <div style="
@@ -150,7 +154,7 @@ function renderBackgroundLayer(scene: Scene, runtime: V2StageRuntime, frame: num
         transform: translateX(${panX.toFixed(1)}px) scale(${zoom.toFixed(3)});
         transform-origin:center;
       ">
-        ${renderEnvironmentSvg(scene.background_id, frame, fps, runtime.palette.accent)}
+        ${renderEnvironmentSvg(scene.background_id, frame, fps, runtime.palette.accent, envSeed, theme.secondaryAccent)}
       </div>
       ${dim > 0.2 ? `<div style="position:absolute; inset:0; background:rgba(10,15,28,${(dim - 0.14).toFixed(2)});"></div>` : ''}
     </div>
@@ -184,6 +188,8 @@ export function renderTemplateBody(
   h: number,
 ): string {
   const tpl: TemplateId = scene.template ?? 'illustrated_story'
+  const theme = resolveVisualTheme(runtime.visualTheme, `${runtime.channelName}:${runtime.variantSeed ?? 0}`)
+  const envSeed = (runtime.variantSeed ?? 0) + theme.envVariant
   const pal: Palette = runtime.palette
   const td = (scene.template_data ?? {}) as Record<string, unknown>
   const isVert = w < h
@@ -195,6 +201,7 @@ export function renderTemplateBody(
   const char0 = scene.characters[0]
   const char1 = scene.characters[1]
   const presence = scene.character_presence ?? 'auto'
+  const hasStageChar = Boolean(char0) && presence !== 'visual_only' && presence !== 'mini_pip'
   const totalFramesSafe = Math.max(1, scene.duration_frames - 1)
   const sceneProg = frame / totalFramesSafe
 
@@ -236,7 +243,7 @@ export function renderTemplateBody(
     return `
       <div style="position:relative; width:100%; height:${heightPx}px; overflow:hidden; background:#0F172A;">
         <div style="position:absolute; inset:0; transform:scale(${kbScale.toFixed(3)}); transform-origin:center;">
-          ${renderEnvironmentSvg(scene.background_id, frame, fps, pal.accent)}
+          ${renderEnvironmentSvg(scene.background_id, frame, fps, pal.accent, envSeed, theme.secondaryAccent)}
         </div>
       </div>
     `
@@ -268,7 +275,24 @@ export function renderTemplateBody(
     const hydratedChar = (resolvedMotion !== ch.motion || resolvedEmotion !== ch.emotion)
       ? { ...ch, motion: resolvedMotion, emotion: resolvedEmotion }
       : ch
-    return renderCharacterSpriteHtml(hydratedChar, runtime.assetUrls, frame, fps, speaking, dimmed, mouthAmp, pal.accent, scene.duration_frames)
+    const cueStart = activeCue?.start_frame ?? 0
+    const cueEnd = activeCue?.end_frame ?? scene.duration_frames
+    const phraseProg = Math.max(0, Math.min(0.999, (frame - cueStart) / Math.max(1, cueEnd - cueStart)))
+    const speechTxt = activeCue?.text_ja ?? scene.narration_ja ?? ''
+    return renderCharacterSpriteHtml(
+      hydratedChar,
+      runtime.assetUrls,
+      frame,
+      fps,
+      speaking,
+      dimmed,
+      mouthAmp,
+      pal.accent,
+      scene.duration_frames,
+      speechTxt,
+      scene.audio_envelope,
+      phraseProg,
+    )
   }
 
   const renderChar = (ch = char0) => {
@@ -287,32 +311,53 @@ export function renderTemplateBody(
       return ''
     }
     return `
-      <div style="position:absolute; right:${isVert ? 26 : 36}px; bottom:${isVert ? 250 : 164}px; width:${isVert ? 158 : 188}px; height:${isVert ? 158 : 188}px; border-radius:999px; background:radial-gradient(circle at 50% 35%, #1E293B, #090D1A); border:4.5px solid ${pal.accent}; box-shadow:0 18px 40px rgba(0,0,0,0.52); overflow:hidden; z-index:14; pointer-events:none;">
-        <div style="position:absolute; left:50%; top:2px; transform:translateX(-50%) scale(0.66); transform-origin:top center;">
-          ${renderRawChar(char0)}
+      <div style="position:absolute; right:${isVert ? 26 : 36}px; bottom:${isVert ? 250 : 162}px; width:${isVert ? 162 : 196}px; height:${isVert ? 162 : 196}px; border-radius:999px; background:radial-gradient(circle at 50% 35%, #1E293B, #090D1A); border:4.5px solid ${pal.accent}; box-shadow:0 18px 40px rgba(0,0,0,0.52); overflow:hidden; z-index:14; pointer-events:none;">
+        <div style="position:absolute; left:50%; top:4px; transform:translateX(-50%) scale(0.76); transform-origin:top center;">
+          ${renderRawChar({ ...char0, framing: 'vtuber_bust' })}
         </div>
       </div>
     `
   }
 
-  const renderWidescreenCastOverlay = () => {
+  const resolveHostFraming = (ch: typeof char0) => {
+    if (!ch) return 'auto' as const
+    const req = ch.framing ?? ch.avatar_config?.framing ?? 'auto'
+    if (
+      req === 'full_body'
+      || ch.motion === 'walk'
+      || ch.motion === 'lie'
+      || ch.motion === 'sit'
+      || ch.rig_id === 'stickman_v1'
+      || isVert
+    ) {
+      return 'full_body' as const
+    }
+    return 'vtuber_bust' as const
+  }
+
+  const renderWidescreenCastOverlay = (defaultSingleSide?: 'left' | 'right', scaleBoost = 1) => {
     if (presence === 'visual_only') return ''
     if (presence === 'mini_pip') return renderMiniPipOverlay()
     if (!char0) return ''
     if (char1) {
+      const f0 = resolveHostFraming(char0)
+      const f1 = resolveHostFraming(char1)
       return `
-        <div style="position:absolute; left:${isVert ? 8 : 18}px; bottom:${isVert ? 190 : 8}px; transform:scale(${isVert ? 0.72 : 0.84}); transform-origin:bottom left; z-index:14; pointer-events:none; filter:drop-shadow(0 14px 28px rgba(0,0,0,0.48));">
-          ${renderChar({ ...char0, facing: 'right' })}
+        <div style="position:absolute; left:${isVert ? 4 : 10}px; bottom:${isVert && f0 !== 'vtuber_bust' ? 190 : 0}px; transform:scale(${((isVert ? 0.78 : 0.95) * scaleBoost).toFixed(3)}); transform-origin:bottom left; z-index:14; pointer-events:none;">
+          ${renderChar({ ...char0, framing: f0, facing: 'right' })}
         </div>
-        <div style="position:absolute; right:${isVert ? 8 : 18}px; bottom:${isVert ? 190 : 8}px; transform:scale(${isVert ? 0.72 : 0.84}); transform-origin:bottom right; z-index:14; pointer-events:none; filter:drop-shadow(0 14px 28px rgba(0,0,0,0.48));">
-          ${renderChar({ ...char1, facing: 'left' })}
+        <div style="position:absolute; right:${isVert ? 4 : 10}px; bottom:${isVert && f1 !== 'vtuber_bust' ? 190 : 0}px; transform:scale(${((isVert ? 0.78 : 0.95) * scaleBoost).toFixed(3)}); transform-origin:bottom right; z-index:14; pointer-events:none;">
+          ${renderChar({ ...char1, framing: f1, facing: 'left' })}
         </div>
       `
     }
-    const onRight = (char0.x ?? 0.78) >= 0.5
+    const onRight = defaultSingleSide
+      ? defaultSingleSide === 'right'
+      : (char0.x ?? 0.78) >= 0.5
+    const f0 = resolveHostFraming(char0)
     return `
-      <div style="position:absolute; ${onRight ? `right:${isVert ? 10 : 22}px; transform-origin:bottom right;` : `left:${isVert ? 10 : 22}px; transform-origin:bottom left;`} bottom:${isVert ? 190 : 8}px; transform:scale(${isVert ? 0.74 : 0.88}); z-index:14; pointer-events:none; filter:drop-shadow(0 14px 28px rgba(0,0,0,0.48));">
-        ${renderChar({ ...char0, facing: onRight ? 'left' : 'right' })}
+      <div style="position:absolute; ${onRight ? `right:${isVert ? 6 : 16}px; transform-origin:bottom right;` : `left:${isVert ? 6 : 16}px; transform-origin:bottom left;`} bottom:${isVert && f0 !== 'vtuber_bust' ? 190 : 0}px; transform:scale(${((isVert ? 0.80 : 1.0) * scaleBoost).toFixed(3)}); z-index:14; pointer-events:none;">
+        ${renderChar({ ...char0, framing: f0, facing: onRight ? 'left' : 'right' })}
       </div>
     `
   }
@@ -325,7 +370,7 @@ export function renderTemplateBody(
     const swipe = easeOutCubic(progressInRange(frame, 8, Math.round(fps * 0.5)))
     return `
       <div style="position:absolute; inset:0; background:radial-gradient(circle at 50% 45%, rgba(245,197,24,0.16), rgba(11,16,32,0.78)); display:flex; align-items:center; justify-content:center; padding:${isVert ? '140px 60px 260px' : '110px 100px 180px'};">
-        <div style="display:flex; flex-direction:${isVert ? 'column' : 'row'}; align-items:center; gap:${isVert ? '36px' : '64px'}; width:100%; max-width:1620px;">
+        <div style="display:flex; flex-direction:${isVert ? 'column' : 'row'}; align-items:center; gap:${isVert ? '36px' : '64px'}; width:100%; max-width:1620px; ${!isVert && hasStageChar ? 'padding-right:340px;' : ''}">
           <div style="flex:1; transform:scale(${(0.86 + 0.14 * s).toFixed(3)});">
             <div style="display:inline-block; background:${pal.accent}; color:#111111; font-weight:900; font-size:${isVert ? 26 : 28}px; padding:8px 22px; border-radius:999px; margin-bottom:24px; box-shadow:0 8px 24px rgba(245,197,24,0.35);">
               注目ポイント
@@ -338,8 +383,9 @@ export function renderTemplateBody(
               ${escapeHtml(subhead)}
             </p>
           </div>
-          ${char0 ? `<div style="flex:0 0 auto;">${renderChar(char0)}</div>` : ''}
+          ${isVert && char0 ? `<div style="flex:0 0 auto;">${renderChar(char0)}</div>` : ''}
         </div>
+        ${!isVert ? renderWidescreenCastOverlay('right', 1.06) : renderMiniPipOverlay()}
       </div>
     `
   }
@@ -415,7 +461,7 @@ export function renderTemplateBody(
     const pop = easeOutBack(spring(frame, fps, 0, 170, 16))
     return `
       <div style="position:absolute; inset:0; display:flex; align-items:center; justify-content:center; padding:${isVert ? '140px 50px 260px' : '110px 90px 180px'};">
-        <div style="display:flex; flex-direction:${isVert ? 'column' : 'row'}; align-items:center; gap:56px; width:100%; max-width:1580px;">
+        <div style="display:flex; flex-direction:${isVert ? 'column' : 'row'}; align-items:center; gap:56px; width:100%; max-width:1580px; ${!isVert && hasStageChar ? 'padding-right:330px;' : ''}">
           <div style="flex:1; transform:scale(${pop.toFixed(3)}); background:rgba(15,23,42,0.93); border:4px solid ${pal.accent}; border-radius:32px; padding:48px 56px; color:#FFFFFF; box-shadow:0 24px 50px rgba(0,0,0,0.34);">
             <div style="font-size:28px; font-weight:800; color:${pal.accent}; margin-bottom:14px;">DATA POINT</div>
             <div style="font-size:${isVert ? 120 : 148}px; font-weight:900; line-height:1; color:${pal.accent}; font-variant-numeric:tabular-nums;">
@@ -427,8 +473,9 @@ export function renderTemplateBody(
             </div>
             ${srcLabel ? `<div style="margin-top:16px; font-size:22px; color:#94A3B8;">出典: ${escapeHtml(srcLabel)}</div>` : ''}
           </div>
-          ${char0 ? `<div style="flex:0 0 auto;">${renderChar(char0)}</div>` : ''}
+          ${isVert && char0 ? `<div style="flex:0 0 auto;">${renderChar(char0)}</div>` : ''}
         </div>
+        ${!isVert ? renderWidescreenCastOverlay('right', 1.04) : renderMiniPipOverlay()}
       </div>
     `
   }
@@ -459,10 +506,11 @@ export function renderTemplateBody(
 
     return `
       <div style="position:absolute; inset:0; display:flex; align-items:center; justify-content:center; padding:${isVert ? '140px 44px 260px' : '105px 80px 180px'};">
-        <div style="display:flex; flex-direction:${isVert ? 'column' : 'row'}; align-items:center; gap:48px; width:100%; max-width:1620px;">
-          ${char0 ? `<div style="flex:0 0 auto;">${renderChar(char0)}</div>` : ''}
+        <div style="display:flex; flex-direction:${isVert ? 'column' : 'row'}; align-items:center; gap:48px; width:100%; max-width:1620px; ${!isVert && hasStageChar ? 'padding-left:340px;' : ''}">
+          ${isVert && char0 ? `<div style="flex:0 0 auto;">${renderChar(char0)}</div>` : ''}
           <div style="flex:1; display:flex; flex-direction:column; gap:22px; width:100%;">${rows}</div>
         </div>
+        ${!isVert ? renderWidescreenCastOverlay('left', 1.04) : renderMiniPipOverlay()}
       </div>
     `
   }
@@ -475,7 +523,7 @@ export function renderTemplateBody(
     const bubbleText = activeCue?.text_ja || lines[activeIdx] || scene.narration_ja
     const pop = easeOutBack(spring(frame, fps, 2, 200, 15))
     return `
-      <div style="position:absolute; inset:0; display:flex; flex-direction:column; justify-content:space-between; padding:${isVert ? '140px 36px 240px' : '110px 80px 160px'};">
+      <div style="position:absolute; inset:0; display:flex; flex-direction:column; justify-content:space-between; padding:${isVert ? '140px 36px 240px' : '120px 80px 160px'};">
         <div style="
           margin: 0 auto; max-width:1280px; width:100%;
           transform: scale(${(0.92 + 0.08 * pop).toFixed(3)});
@@ -486,10 +534,13 @@ export function renderTemplateBody(
         ">
           <div style="font-size:${isVert ? 34 : 40}px; font-weight:900; line-height:1.4;">${escapeHtml(bubbleText)}</div>
         </div>
-        <div style="display:flex; align-items:flex-end; justify-content:space-between; padding:0 ${isVert ? '10px' : '80px'};">
-          <div>${char0 ? renderChar(char0) : ''}</div>
-          <div>${char1 ? renderChar(char1) : ''}</div>
-        </div>
+        ${isVert ? `
+          <div style="display:flex; align-items:flex-end; justify-content:space-between; padding:0 10px;">
+            <div>${char0 ? renderChar(char0) : ''}</div>
+            <div>${char1 ? renderChar(char1) : ''}</div>
+          </div>
+        ` : ''}
+        ${!isVert ? renderWidescreenCastOverlay(undefined, 1.12) : ''}
       </div>
     `
   }
@@ -577,8 +628,9 @@ export function renderTemplateBody(
           ${bullets.length > 0 ? `<div style="margin-top:16px; display:flex; flex-wrap:wrap; gap:10px;">${bullets.map((b, i) => `<span style="background:rgba(15,23,42,0.84); border:2px solid ${pal.accent}; color:#F8FAFC; padding:8px 16px; border-radius:999px; font-size:22px; font-weight:800;">0${i + 1} ${escapeHtml(b)}</span>`).join('')}</div>` : ''}
           ${bars.length > 0 ? `<div style="margin-top:16px; display:flex; flex-wrap:wrap; gap:10px;">${bars.slice(0, 6).map(b => `<span style="background:${b.highlight ? pal.accent : 'rgba(15,23,42,0.85)'}; color:${b.highlight ? '#111111' : '#F8FAFC'}; border:2px solid ${b.highlight ? '#111111' : '#38BDF8'}; padding:6px 16px; border-radius:10px; font-size:22px; font-weight:900;">${escapeHtml(b.label)}: ${b.value}</span>`).join('')}</div>` : ''}
         </div>
-        ${char0 ? `<div style="align-self:flex-end; margin-right:${isVert ? '4px' : '24px'};">${renderChar(char0)}</div>` : ''}
+        ${isVert && char0 ? `<div style="align-self:flex-end; margin-right:4px;">${renderChar(char0)}</div>` : ''}
       </div>
+      ${!isVert ? renderWidescreenCastOverlay('right', 1.0) : renderMiniPipOverlay()}
     `
   }
 
@@ -591,17 +643,18 @@ export function renderTemplateBody(
     const rawSteps = Array.isArray(td.steps)
       ? td.steps.map(String)
       : [
-          scene.title_ja || '日常のワンシーン',
-          scene.narration_ja.slice(0, 48),
-          '無意識の反応が翌日に影響',
-        ]
+        scene.title_ja || '日常のワンシーン',
+        scene.narration_ja.slice(0, 48),
+        '無意識の反応が翌日に影響',
+      ]
     const steps = rawSteps.slice(0, 3)
     const stepBadges = ['① 状況', '② 出来事', '③ 結果']
     const spanEach = Math.max(10, Math.floor((scene.duration_frames * 0.65) / Math.max(1, steps.length)))
+    const hostOnRight = (char0?.x ?? 0.78) >= 0.5
 
     return `
-      <div style="position:absolute; inset:0; display:flex; align-items:center; justify-content:center; padding:${isVert ? '140px 44px 250px' : '110px 80px 175px'};">
-        <div style="display:flex; flex-direction:${isVert ? 'column' : 'row'}; align-items:center; gap:44px; width:100%; max-width:1660px;">
+      <div style="position:absolute; inset:0; display:flex; align-items:center; justify-content:center; padding:${isVert ? '140px 44px 250px' : '96px 64px 180px'};">
+        <div style="display:flex; flex-direction:${isVert ? 'column' : 'row'}; align-items:center; gap:44px; width:100%; max-width:1760px; ${!isVert && hasStageChar ? (hostOnRight ? 'padding-right:340px;' : 'padding-left:340px;') : ''}">
           <div style="flex:1; background:${dark ? 'rgba(15,23,42,0.92)' : 'rgba(255,255,255,0.95)'}; color:${dark ? '#F8FAFC' : '#0F172A'}; border:4px solid ${dark ? pal.accent : '#0F172A'}; border-radius:28px; padding:34px 40px; box-shadow:0 22px 48px rgba(0,0,0,0.28);">
             <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:14px; border-bottom:2px solid ${dark ? 'rgba(255,255,255,0.14)' : '#E2E8F0'}; padding-bottom:18px; margin-bottom:22px;">
               <div style="display:flex; align-items:center; gap:16px;">
@@ -615,21 +668,21 @@ export function renderTemplateBody(
             </div>
             <div style="display:grid; grid-template-columns:${isVert ? '1fr' : 'repeat(3, 1fr)'}; gap:18px;">
               ${steps.map((txt, idx) => {
-                const p = easeOutBack(spring(frame, fps, idx * spanEach, 190, 15))
-                const isBeat = idx === beatIdx
-                return `
+      const p = easeOutBack(spring(frame, fps, idx * spanEach, 190, 15))
+      const isBeat = idx === beatIdx
+      return `
                   <div style="transform:scale(${((isBeat ? 1.03 : 0.96) * (0.88 + 0.12 * p)).toFixed(3)}); opacity:${Math.min(1, p).toFixed(2)}; background:${dark ? 'rgba(30,41,59,0.92)' : '#F8FAFC'}; border:3px solid ${isBeat || idx === 2 ? pal.accent : (dark ? '#475569' : '#CBD5E1')}; border-radius:18px; padding:20px;">
                     <div style="display:inline-block; background:${isBeat || idx === 2 ? pal.accent : '#0F172A'}; color:${isBeat || idx === 2 ? '#111111' : '#FFFFFF'}; font-weight:900; font-size:20px; padding:4px 12px; border-radius:8px; margin-bottom:10px;">${stepBadges[idx] ?? `Step ${idx + 1}`}</div>
                     <div style="font-size:${isVert ? 24 : 26}px; font-weight:800; line-height:1.45;">${escapeHtml(txt)}</div>
                   </div>
                 `
-              }).join('')}
+    }).join('')}
             </div>
             ${evidenceUrl ? `<div style="margin-top:18px; border-radius:18px; overflow:hidden; border:3px solid ${pal.accent};">${renderEvidenceVisualBox(evidenceUrl, isVert ? 170 : 195, 1.03, 1, evidenceCredit)}</div>` : ''}
           </div>
-          ${char0 ? `<div style="flex:0 0 auto;">${renderChar(char0)}</div>` : ''}
+          ${isVert && char0 ? `<div style="flex:0 0 auto;">${renderChar(char0)}</div>` : ''}
         </div>
-        ${renderMiniPipOverlay()}
+        ${!isVert ? renderWidescreenCastOverlay(undefined, 1.04) : renderMiniPipOverlay()}
       </div>
     `
   }
@@ -659,9 +712,9 @@ export function renderTemplateBody(
         </div>
         <div style="display:flex; flex-direction:${isVert ? 'column' : 'row'}; align-items:center; justify-content:center; gap:18px; width:100%; max-width:1700px;">
           ${nodes.map((nd, idx) => {
-            const p = easeOutBack(spring(frame, fps, idx * 8, 185, 15))
-            const isActive = idx === activeIdx
-            return `
+      const p = easeOutBack(spring(frame, fps, idx * 8, 185, 15))
+      const isActive = idx === activeIdx
+      return `
               <div style="flex:1; min-width:0; transform:scale(${((isActive ? 1.04 : 0.96) * p).toFixed(3)}); background:${isActive ? '#0F172A' : 'rgba(255,255,255,0.96)'}; color:${isActive ? '#FFFFFF' : '#0F172A'}; border:4px solid ${isActive ? pal.accent : '#0F172A'}; border-radius:24px; padding:24px; text-align:center; box-shadow:${isActive ? `0 0 36px ${pal.accent}55` : '0 12px 30px rgba(0,0,0,0.2)'};">
                 <div style="margin-bottom:10px;">${renderV2IconSvg(nd.icon, 56, pal.accent)}</div>
                 <div style="font-size:${isVert ? 26 : 30}px; font-weight:900; line-height:1.3;">${escapeHtml(nd.label)}</div>
@@ -669,9 +722,10 @@ export function renderTemplateBody(
               </div>
               ${idx < nodes.length - 1 ? `<div style="font-size:38px; font-weight:900; color:${pal.accent}; text-shadow:0 3px 10px rgba(0,0,0,0.5);">${isVert ? '↓' : '➜'}</div>` : ''}
             `
-          }).join('')}
+    }).join('')}
         </div>
-        ${char0 ? `<div style="position:absolute; right:40px; bottom:140px; transform:scale(0.76); transform-origin:bottom right;">${renderChar(char0)}</div>` : ''}
+        ${isVert && char0 ? `<div style="position:absolute; right:40px; bottom:140px; transform:scale(0.76); transform-origin:bottom right;">${renderChar(char0)}</div>` : ''}
+        ${!isVert ? renderWidescreenCastOverlay('right', 0.92) : renderMiniPipOverlay()}
       </div>
     `
   }
@@ -752,8 +806,8 @@ export function renderTemplateBody(
           ${!isVert ? `<div style="position:absolute; top:48px; left:60px; right:60px; height:8px; background:rgba(148,163,184,0.35); border-radius:99px;"><div style="height:100%; width:${(lineProg * 100).toFixed(1)}%; background:${pal.accent}; border-radius:99px;"></div></div>` : ''}
           <div style="display:grid; grid-template-columns:${isVert ? '1fr' : `repeat(${milestones.length}, 1fr)`}; gap:22px; position:relative;">
             ${milestones.map((m, idx) => {
-              const p = easeOutBack(spring(frame, fps, idx * 10, 180, 15))
-              return `
+      const p = easeOutBack(spring(frame, fps, idx * 10, 180, 15))
+      return `
                 <div style="transform:scale(${p.toFixed(3)}); background:rgba(255,255,255,0.96); color:#0F172A; border:3.5px solid #0F172A; border-radius:22px; padding:24px; text-align:center; box-shadow:0 12px 30px rgba(0,0,0,0.2);">
                   <div style="display:inline-block; background:${pal.accent}; color:#111111; font-weight:900; font-size:22px; padding:5px 16px; border-radius:999px; margin-bottom:12px;">${escapeHtml(m.time)}</div>
                   <div style="margin:6px 0;">${renderV2IconSvg(m.icon, 48, pal.accent)}</div>
@@ -761,7 +815,7 @@ export function renderTemplateBody(
                   ${m.detail ? `<div style="margin-top:8px; font-size:21px; font-weight:700; color:#475569;">${escapeHtml(m.detail)}</div>` : ''}
                 </div>
               `
-            }).join('')}
+    }).join('')}
           </div>
         </div>
       </div>
@@ -789,7 +843,7 @@ export function renderTemplateBody(
 
     return `
       <div style="position:absolute; inset:0; display:flex; align-items:center; justify-content:center; padding:${isVert ? '140px 40px 250px' : '100px 90px 165px'};">
-        <div style="display:flex; flex-direction:${isVert ? 'column' : 'row'}; align-items:center; gap:56px; width:100%; max-width:1520px; justify-content:center;">
+        <div style="display:flex; flex-direction:${isVert ? 'column' : 'row'}; align-items:center; gap:56px; width:100%; max-width:1520px; justify-content:center; ${!isVert && hasStageChar ? 'padding-right:260px;' : ''}">
           <div style="width:${isVert ? 640 : 620}px; background:#0F172A; border:8px solid #334155; border-radius:42px; padding:18px; box-shadow:0 28px 60px rgba(0,0,0,0.48);">
             <div style="display:flex; justify-content:space-between; align-items:center; background:#1E293B; color:#FFFFFF; padding:14px 20px; border-radius:24px 24px 12px 12px; margin-bottom:14px;">
               <span style="font-size:20px; font-weight:900; color:${pal.accent};">${escapeHtml(appName)}</span>
@@ -797,19 +851,20 @@ export function renderTemplateBody(
             </div>
             <div style="background:#E2E8F0; border-radius:20px; padding:20px; min-height:400px; display:flex; flex-direction:column; gap:14px;">
               ${messages.map((m, idx) => {
-                const pop = easeOutBack(spring(frame, fps, idx * step, 190, 15))
-                const isMe = m.sender === 'me'
-                return `
+      const pop = easeOutBack(spring(frame, fps, idx * step, 190, 15))
+      const isMe = m.sender === 'me'
+      return `
                   <div style="transform:scale(${pop.toFixed(3)}); transform-origin:${isMe ? 'bottom right' : 'bottom left'}; align-self:${isMe ? 'flex-end' : 'flex-start'}; max-width:85%; background:${isMe ? '#86EFAC' : '#FFFFFF'}; color:#0F172A; border:2.5px solid #0F172A; border-radius:18px; padding:14px 18px; box-shadow:0 6px 14px rgba(0,0,0,0.12);">
                     <div style="font-size:25px; font-weight:800; line-height:1.4;">${escapeHtml(m.text)}</div>
                     ${m.time ? `<div style="margin-top:4px; font-size:16px; color:#475569; text-align:right;">${escapeHtml(m.time)}</div>` : ''}
                   </div>
                 `
-              }).join('')}
+    }).join('')}
             </div>
           </div>
-          ${char0 ? `<div style="flex:0 0 auto;">${renderChar(char0)}</div>` : ''}
+          ${isVert && char0 ? `<div style="flex:0 0 auto;">${renderChar(char0)}</div>` : ''}
         </div>
+        ${!isVert ? renderWidescreenCastOverlay('right', 1.04) : renderMiniPipOverlay()}
       </div>
     `
   }
@@ -827,7 +882,7 @@ export function renderTemplateBody(
 
     return `
       <div style="position:absolute; inset:0; display:flex; align-items:center; justify-content:center; padding:${isVert ? '140px 44px 250px' : '110px 80px 175px'};">
-        <div style="display:flex; flex-direction:${isVert ? 'column' : 'row'}; align-items:center; gap:48px; width:100%; max-width:1540px; justify-content:center;">
+        <div style="display:flex; flex-direction:${isVert ? 'column' : 'row'}; align-items:center; gap:48px; width:100%; max-width:1540px; justify-content:center; ${!isVert && hasStageChar ? 'padding-right:260px;' : ''}">
           <div style="background:rgba(15,23,42,0.94); border:4px solid ${pal.accent}; border-radius:30px; padding:36px 48px; color:#FFFFFF; text-align:center; min-width:560px; box-shadow:0 24px 52px rgba(0,0,0,0.38);">
             <div style="font-size:32px; font-weight:900; color:${pal.accent}; margin-bottom:10px;">${escapeHtml(label)}</div>
             <svg width="420" height="230" viewBox="0 0 420 230" style="display:block; margin:0 auto;">
@@ -841,8 +896,9 @@ export function renderTemplateBody(
             <div style="font-size:74px; font-weight:900; color:${color}; line-height:1;">${curPct}%</div>
             <div style="margin-top:14px; font-size:25px; font-weight:700; color:#E2E8F0;">${escapeHtml(insight)}</div>
           </div>
-          ${char0 ? `<div style="flex:0 0 auto;">${renderChar(char0)}</div>` : ''}
+          ${isVert && char0 ? `<div style="flex:0 0 auto;">${renderChar(char0)}</div>` : ''}
         </div>
+        ${!isVert ? renderWidescreenCastOverlay('right', 1.04) : renderMiniPipOverlay()}
       </div>
     `
   }
@@ -872,8 +928,8 @@ export function renderTemplateBody(
           <div style="flex:1; display:flex; flex-direction:column; gap:16px; width:100%;">
             <div style="font-size:34px; font-weight:900; color:${dark ? pal.accent : '#0F172A'};">🎯 ${escapeHtml(subjectTitle)}</div>
             ${spots.map((sp, idx) => {
-              const isAct = idx === activeIdx
-              return `
+      const isAct = idx === activeIdx
+      return `
                 <div style="background:${isAct ? '#0F172A' : 'rgba(255,255,255,0.96)'}; color:${isAct ? '#FFFFFF' : '#0F172A'}; border:4px solid ${isAct ? pal.accent : '#0F172A'}; border-radius:20px; padding:18px 26px; display:flex; align-items:center; justify-content:space-between; gap:20px;">
                   <div>
                     <div style="font-size:28px; font-weight:900; color:${isAct ? pal.accent : '#0F172A'};">0${idx + 1}. ${escapeHtml(sp.label)}</div>
@@ -881,7 +937,7 @@ export function renderTemplateBody(
                   </div>
                 </div>
               `
-            }).join('')}
+    }).join('')}
           </div>
         </div>
         ${renderMiniPipOverlay()}
@@ -923,14 +979,14 @@ export function renderTemplateBody(
               <div style="font-size:${isVert ? 34 : 40}px; font-weight:900; line-height:1.3;">${escapeHtml(headline)}</div>
               <div style="margin-top:20px; display:flex; flex-direction:column; gap:14px;">
                 ${points.map((pt, idx) => {
-                  const active = idx <= beatIdx
-                  return `
+      const active = idx <= beatIdx
+      return `
                     <div style="opacity:${active ? '1' : '0.52'}; transform:translateX(${active ? '0px' : '12px'}); display:flex; align-items:flex-start; gap:14px; background:${idx === beatIdx ? 'rgba(245,197,24,0.18)' : 'rgba(255,255,255,0.07)'}; border:2px solid ${idx === beatIdx ? pal.accent : 'rgba(255,255,255,0.15)'}; border-radius:16px; padding:14px 18px;">
                       <span style="flex:0 0 auto; background:${pal.accent}; color:#111111; font-weight:900; font-size:20px; width:34px; height:34px; border-radius:10px; display:flex; align-items:center; justify-content:center;">${idx + 1}</span>
                       <span style="font-size:${isVert ? 24 : 26}px; font-weight:800; line-height:1.4;">${escapeHtml(pt)}</span>
                     </div>
                   `
-                }).join('')}
+    }).join('')}
               </div>
               ${beatIdx >= 2 && takeaway ? `
                 <div style="margin-top:18px; background:${pal.accent}; color:#111111; border-radius:14px; padding:12px 20px; font-size:24px; font-weight:900;">
@@ -938,10 +994,10 @@ export function renderTemplateBody(
                 </div>
               ` : ''}
             </div>
-            ${char0 && presence !== 'visual_only' && presence !== 'mini_pip' ? `<div style="align-self:flex-end; transform:scale(0.78); transform-origin:bottom right; margin-top:-20px;">${renderChar(char0)}</div>` : ''}
+            ${isVert && char0 && presence !== 'visual_only' && presence !== 'mini_pip' ? `<div style="align-self:flex-end; transform:scale(0.78); transform-origin:bottom right; margin-top:-20px;">${renderChar(char0)}</div>` : ''}
           </div>
         </div>
-        ${renderMiniPipOverlay()}
+        ${!isVert ? renderWidescreenCastOverlay('right', 0.90) : renderMiniPipOverlay()}
       </div>
     `
   }
@@ -981,8 +1037,7 @@ export function renderTemplateBody(
             ` : ''}
           </div>
         </div>
-        ${char0 && presence === 'stage_host' ? `<div style="position:absolute; right:46px; bottom:148px; transform:scale(0.76); transform-origin:bottom right;">${renderChar(char0)}</div>` : ''}
-        ${renderMiniPipOverlay()}
+        ${presence === 'stage_host' ? renderWidescreenCastOverlay('right', 0.90) : renderMiniPipOverlay()}
       </div>
     `
   }
@@ -993,10 +1048,10 @@ export function renderTemplateBody(
     const rawExamples = Array.isArray(td.examples)
       ? td.examples
       : (Array.isArray(td.bullets) ? td.bullets.map((b: unknown, i: number) => ({ title: `実例 0${i + 1}`, caption: String(b) })) : [
-          { title: 'ケース ①', caption: scene.title_ja || '日常の場面' },
-          { title: 'ケース ②', caption: scene.narration_ja.slice(0, 36) },
-          { title: 'ケース ③', caption: scene.narration_ja.slice(36, 76) || '無意識の行動パターン' },
-        ])
+        { title: 'ケース ①', caption: scene.title_ja || '日常の場面' },
+        { title: 'ケース ②', caption: scene.narration_ja.slice(0, 36) },
+        { title: 'ケース ③', caption: scene.narration_ja.slice(36, 76) || '無意識の行動パターン' },
+      ])
     const mediaPool = [evidenceUrl, ...secondaryUrls]
     const fallbackEnvs = ['office', 'city_crosswalk', 'science_lab'] as const
     const cards = rawExamples.slice(0, 3).map((ex: unknown, idx: number) => {
@@ -1017,15 +1072,15 @@ export function renderTemplateBody(
         </div>
         <div style="display:grid; grid-template-columns:${isVert ? '1fr' : `repeat(${cards.length}, 1fr)`}; gap:26px; width:100%; max-width:1828px;">
           ${cards.map((c, idx) => {
-            const p = easeOutBack(spring(frame, fps, idx * 8, 185, 15))
-            const isAct = idx === activeCardIdx
-            return `
+      const p = easeOutBack(spring(frame, fps, idx * 8, 185, 15))
+      const isAct = idx === activeCardIdx
+      return `
               <div style="transform:scale(${((isAct ? 1.04 : 0.96) * p).toFixed(3)}); background:${isAct ? '#0F172A' : 'rgba(255,255,255,0.96)'}; color:${isAct ? '#FFFFFF' : '#0F172A'}; border:4.5px solid ${isAct ? pal.accent : '#0F172A'}; border-radius:26px; overflow:hidden; box-shadow:${isAct ? `0 22px 48px rgba(0,0,0,0.38), 0 0 28px ${pal.accent}55` : '0 14px 30px rgba(0,0,0,0.2)'};">
                 <div style="position:relative; height:${isVert ? 165 : 265}px; overflow:hidden; background:#1E293B;">
                   ${c.imgUrl
-                    ? `<img src="${escapeHtml(c.imgUrl)}" style="width:100%; height:100%; object-fit:cover; transform:scale(${(1.02 + (isAct ? 0.08 : 0.02) * sceneProg).toFixed(3)});" />`
-                    : `<div style="position:absolute; inset:0;">${renderEnvironmentSvg(c.fallbackBg, frame + idx * 17, fps, pal.accent)}</div>`
-                  }
+          ? `<img src="${escapeHtml(c.imgUrl)}" style="width:100%; height:100%; object-fit:cover; transform:scale(${(1.02 + (isAct ? 0.08 : 0.02) * sceneProg).toFixed(3)});" />`
+          : `<div style="position:absolute; inset:0;">${renderEnvironmentSvg(c.fallbackBg, frame + idx * 17, fps, pal.accent)}</div>`
+        }
                   <div style="position:absolute; left:14px; top:14px; background:${isAct ? pal.accent : '#0F172A'}; color:${isAct ? '#111111' : '#FFFFFF'}; font-weight:900; font-size:20px; padding:4px 14px; border-radius:999px;">
                     ${escapeHtml(c.title)}
                   </div>
@@ -1036,7 +1091,7 @@ export function renderTemplateBody(
                 </div>
               </div>
             `
-          }).join('')}
+    }).join('')}
         </div>
         ${renderMiniPipOverlay()}
       </div>
@@ -1094,9 +1149,9 @@ export function renderTemplateBody(
     return `
       <div style="position:absolute; inset:0; overflow:hidden; background:#070B16;">
         ${evidenceUrl
-          ? `<img src="${escapeHtml(evidenceUrl)}" style="position:absolute; inset:0; width:100%; height:100%; object-fit:cover; transform:translateX(${kbX.toFixed(1)}px) scale(${kbZoom.toFixed(3)}); transform-origin:center center;" />`
-          : `<div style="position:absolute; inset:0; transform:scale(${kbZoom.toFixed(3)});">${renderEnvironmentSvg(scene.background_id, frame, fps, pal.accent)}</div>`
-        }
+        ? `<img src="${escapeHtml(evidenceUrl)}" style="position:absolute; inset:0; width:100%; height:100%; object-fit:cover; transform:translateX(${kbX.toFixed(1)}px) scale(${kbZoom.toFixed(3)}); transform-origin:center center;" />`
+        : `<div style="position:absolute; inset:0; transform:scale(${kbZoom.toFixed(3)});">${renderEnvironmentSvg(scene.background_id, frame, fps, pal.accent)}</div>`
+      }
         <div style="position:absolute; inset:0; background:linear-gradient(to top, rgba(7,11,22,0.86) 0%, rgba(7,11,22,0.28) 45%, rgba(7,11,22,0.18) 100%);"></div>
         <div style="position:absolute; left:${isVert ? 40 : 76}px; top:${isVert ? 132 : 112}px; transform:translateX(${((1 - slide) * -48).toFixed(1)}px); opacity:${slide.toFixed(2)}; max-width:${isVert ? '90%' : '1160px'}; background:rgba(15,23,42,0.84); backdrop-filter:blur(8px); border-left:10px solid ${pal.accent}; border-radius:16px; padding:20px 30px; color:#FFFFFF; box-shadow:0 18px 42px rgba(0,0,0,0.45);">
           <div style="font-size:20px; font-weight:900; color:${pal.accent}; letter-spacing:0.1em; margin-bottom:6px;">${escapeHtml(tag)}</div>
@@ -1116,10 +1171,10 @@ export function renderTemplateBody(
       : Array.isArray(td.milestones)
         ? td.milestones
         : [
-            { label: '拠点 A · 出発点', detail: scene.title_ja || '発端となった場所', coords: '35.68°N · 139.76°E' },
-            { label: '拠点 B · 転換点', detail: scene.narration_ja.slice(0, 34), coords: '34.69°N · 135.50°E' },
-            { label: '拠点 C · 到達点', detail: scene.narration_ja.slice(34, 70) || '現在の影響圏', coords: '33.59°N · 130.40°E' },
-          ]
+          { label: '拠点 A · 出発点', detail: scene.title_ja || '発端となった場所', coords: '35.68°N · 139.76°E' },
+          { label: '拠点 B · 転換点', detail: scene.narration_ja.slice(0, 34), coords: '34.69°N · 135.50°E' },
+          { label: '拠点 C · 到達点', detail: scene.narration_ja.slice(34, 70) || '現在の影響圏', coords: '33.59°N · 130.40°E' },
+        ]
     const stops = rawStops.slice(0, 3).map((st: unknown, i: number) => {
       const o = (st && typeof st === 'object' ? st : { detail: String(st) }) as Record<string, unknown>
       const timeStr = o.time ? String(o.time) : ''
@@ -1159,15 +1214,15 @@ export function renderTemplateBody(
           <path d="M 340 500 Q 635 190 930 345 Q 1225 200 1520 475" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="5" stroke-dasharray="12 12"/>
           <path d="M 340 500 Q 635 190 930 345 Q 1225 200 1520 475" fill="none" stroke="${pal.accent}" stroke-width="7" stroke-linecap="round" stroke-dasharray="1250" stroke-dashoffset="${dashOffset}"/>
           ${pinCoords.slice(0, stops.length).map((pt, idx) => {
-            const reached = routeProg >= idx * 0.42
-            return `
+      const reached = routeProg >= idx * 0.42
+      return `
               <g transform="translate(${pt.x}, ${pt.y})">
                 ${reached ? `<circle cx="0" cy="0" r="${pulseR.toFixed(1)}" fill="none" stroke="${pal.accent}" stroke-width="3" opacity="0.6"/>` : ''}
                 <circle cx="0" cy="0" r="14" fill="${reached ? pal.accent : '#334155'}" stroke="#0F172A" stroke-width="4"/>
                 <circle cx="0" cy="0" r="5" fill="#0F172A"/>
               </g>
             `
-          }).join('')}
+    }).join('')}
         </svg>
 
         <!-- Top Widescreen Atlas Banner -->
@@ -1186,8 +1241,8 @@ export function renderTemplateBody(
         <!-- Bottom Widescreen 3-Stop Cards Spanning Full 1828px cleanly above Telop -->
         <div style="position:absolute; left:46px; right:${presence === 'mini_pip' && !isVert ? 242 : 46}px; bottom:${isVert ? 265 : 184}px; display:grid; grid-template-columns:${isVert ? '1fr' : `repeat(${stops.length}, 1fr)`}; gap:22px;">
           ${stops.map((st, idx) => {
-            const active = idx === Math.min(stops.length - 1, beatIdx)
-            return `
+      const active = idx === Math.min(stops.length - 1, beatIdx)
+      return `
               <div style="background:${active ? 'rgba(15,23,42,0.95)' : 'rgba(15,23,42,0.80)'}; border:3px solid ${active ? pal.accent : 'rgba(56,189,248,0.38)'}; border-radius:20px; padding:16px 22px; color:#F8FAFC; box-shadow:0 16px 36px rgba(0,0,0,0.4);">
                 <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
                   <span style="background:${active ? pal.accent : '#1E293B'}; color:${active ? '#111111' : '#38BDF8'}; font-size:17px; font-weight:900; padding:3px 12px; border-radius:999px;">${escapeHtml(st.label)}</span>
@@ -1197,7 +1252,7 @@ export function renderTemplateBody(
                 <div style="margin-top:6px; font-size:${isVert ? 21 : 22}px; font-weight:700; color:#E2E8F0; line-height:1.38;">${escapeHtml(st.detail)}</div>
               </div>
             `
-          }).join('')}
+    }).join('')}
         </div>
         ${renderWidescreenCastOverlay()}
       </div>
@@ -1373,9 +1428,9 @@ export function renderTemplateBody(
         <!-- Left 44% Edge-Bleed Portrait / Visual -->
         <div style="position:relative; flex:${isVert ? '0 0 42%' : '0 0 44%'}; overflow:hidden;">
           ${evidenceUrl
-            ? `<img src="${escapeHtml(evidenceUrl)}" style="width:100%; height:100%; object-fit:cover; transform:scale(${(1.03 + 0.08 * sceneProg).toFixed(3)});"/>`
-            : `<div style="position:absolute; inset:0;">${renderEnvironmentSvg(scene.background_id, frame, fps, pal.accent)}</div>`
-          }
+        ? `<img src="${escapeHtml(evidenceUrl)}" style="width:100%; height:100%; object-fit:cover; transform:scale(${(1.03 + 0.08 * sceneProg).toFixed(3)});"/>`
+        : `<div style="position:absolute; inset:0;">${renderEnvironmentSvg(scene.background_id, frame, fps, pal.accent)}</div>`
+      }
           <div style="position:absolute; inset:0; background:${isVert ? 'linear-gradient(to bottom, transparent 45%, #070B14 100%)' : 'linear-gradient(to right, transparent 50%, #070B14 100%)'};"></div>
           ${evidenceCredit ? `<div style="position:absolute; left:24px; bottom:${isVert ? 18 : 138}px; background:rgba(15,23,42,0.82); color:#CBD5E1; border-radius:8px; padding:5px 12px; font-size:14px; font-weight:700;">📷 ${escapeHtml(evidenceCredit)}</div>` : ''}
         </div>
@@ -1404,11 +1459,11 @@ export function renderTemplateBody(
     const rawSteps = Array.isArray(td.steps)
       ? td.steps
       : [
-          { title: 'STEP 01', detail: scene.title_ja || '現状を可視化する', icon: 'magnifier' },
-          { title: 'STEP 02', detail: scene.narration_ja.slice(0, 28) || '原因の仕組みを知る', icon: 'brain' },
-          { title: 'STEP 03', detail: scene.narration_ja.slice(28, 58) || '小さな対策を試す', icon: 'lightning' },
-          { title: 'STEP 04', detail: '習慣として定着させる', icon: 'trophy' },
-        ]
+        { title: 'STEP 01', detail: scene.title_ja || '現状を可視化する', icon: 'magnifier' },
+        { title: 'STEP 02', detail: scene.narration_ja.slice(0, 28) || '原因の仕組みを知る', icon: 'brain' },
+        { title: 'STEP 03', detail: scene.narration_ja.slice(28, 58) || '小さな対策を試す', icon: 'lightning' },
+        { title: 'STEP 04', detail: '習慣として定着させる', icon: 'trophy' },
+      ]
     const steps = rawSteps.slice(0, 4).map((sItem: unknown, idx: number) => {
       if (sItem && typeof sItem === 'object') {
         const o = sItem as Record<string, unknown>
@@ -1440,10 +1495,10 @@ export function renderTemplateBody(
           ` : ''}
           <div style="position:relative; z-index:2; display:grid; grid-template-columns:${isVert ? '1fr' : `repeat(${steps.length}, 1fr)`}; gap:22px;">
             ${steps.map((st, idx) => {
-              const isAct = idx <= activeStep
-              const isFocus = idx === activeStep
-              const p = easeOutBack(spring(frame, fps, idx * 6, 185, 15))
-              return `
+      const isAct = idx <= activeStep
+      const isFocus = idx === activeStep
+      const p = easeOutBack(spring(frame, fps, idx * 6, 185, 15))
+      return `
                 <div style="transform:scale(${((isFocus ? 1.03 : 0.98) * p).toFixed(3)}); background:${isFocus ? '#0F172A' : 'rgba(255,255,255,0.96)'}; color:${isFocus ? '#FFFFFF' : '#0F172A'}; border:4px solid ${isAct ? pal.accent : '#CBD5E1'}; border-radius:24px; padding:22px 22px; display:flex; flex-direction:column; align-items:center; text-align:center; gap:12px; box-shadow:0 18px 40px rgba(0,0,0,0.25);">
                   <div style="width:70px; height:70px; border-radius:999px; background:${isAct ? pal.accent : '#E2E8F0'}; display:flex; align-items:center; justify-content:center; border:4px solid #0F172A;">
                     ${renderV2IconSvg(st.icon, 38, '#0F172A')}
@@ -1452,7 +1507,7 @@ export function renderTemplateBody(
                   <div style="font-size:${isVert ? 23 : 25}px; font-weight:900; line-height:1.38;">${escapeHtml(st.detail)}</div>
                 </div>
               `
-            }).join('')}
+    }).join('')}
           </div>
         </div>
         ${renderWidescreenCastOverlay()}
@@ -1465,7 +1520,7 @@ export function renderTemplateBody(
   const p = easeOutBack(spring(frame, fps, 0, 175, 16))
   return `
     <div style="position:absolute; inset:0; display:flex; align-items:center; justify-content:center; padding:${isVert ? '140px 44px 250px' : '86px 48px 148px'};">
-      <div style="display:flex; flex-direction:${isVert ? 'column' : 'row'}; align-items:center; gap:44px; width:100%; max-width:1810px;">
+      <div style="display:flex; flex-direction:${isVert ? 'column' : 'row'}; align-items:center; gap:44px; width:100%; max-width:1810px; ${!isVert && hasStageChar && !imgUrl ? 'padding-right:340px;' : ''}">
         ${imgUrl ? '' : `
           <div style="flex:1; transform:scale(${(0.94 + 0.06 * p).toFixed(3)}); background:${dark ? 'rgba(15,23,42,0.84)' : 'rgba(255,255,255,0.92)'}; color:${dark ? '#F8FAFC' : '#0F172A'}; border:3.5px solid ${dark ? pal.accent : '#0F172A'}; border-radius:26px; padding:42px; box-shadow:0 18px 42px rgba(0,0,0,0.2);">
             <div style="font-size:${isVert ? 34 : 42}px; font-weight:900; line-height:1.45;">${escapeHtml(scene.title_ja || scene.narration_ja)}</div>
@@ -1473,9 +1528,9 @@ export function renderTemplateBody(
             ${scene.text.length > 0 ? `<div style="margin-top:20px; display:flex; flex-wrap:wrap; gap:12px;">${scene.text.map(t => `<span style="background:${pal.accent}; color:#111111; font-weight:800; font-size:24px; padding:6px 18px; border-radius:10px;">${escapeHtml(t.label)}</span>`).join('')}</div>` : ''}
           </div>
         `}
-        <div style="flex:0 0 auto; ${imgUrl ? 'margin-left:auto;' : ''}">${renderChar(char0)}</div>
+        ${isVert ? `<div style="flex:0 0 auto; ${imgUrl ? 'margin-left:auto;' : ''}">${renderChar(char0)}</div>` : ''}
       </div>
-      ${renderMiniPipOverlay()}
+      ${!isVert ? renderWidescreenCastOverlay('right', 1.04) : renderMiniPipOverlay()}
     </div>
   `
 }
@@ -1489,7 +1544,12 @@ export function renderSceneV2Html(
   const isVert = runtime.aspect === '9:16'
   const w = isVert ? 1080 : 1920
   const h = isVert ? 1920 : 1080
-  const pal = runtime.palette
+  const theme = resolveVisualTheme(runtime.visualTheme, `${runtime.channelName}:${runtime.variantSeed ?? 0}`)
+  const hasExplicitTheme = Boolean(runtime.visualTheme && runtime.visualTheme !== 'auto')
+  const pal: Palette = (hasExplicitTheme && (!runtime.palette || runtime.palette.accent === '#F5C518'))
+    ? theme.palette
+    : runtime.palette
+  const themedRuntime: V2StageRuntime = pal === runtime.palette ? runtime : { ...runtime, palette: pal }
   const fx = scene.fx ?? []
   const shakeX = fx.includes('shake') && frame < Math.round(fps * 0.45) ? Math.sin(frame * 2.3) * 10 : 0
   const shakeY = fx.includes('shake') && frame < Math.round(fps * 0.45) ? Math.cos(frame * 2.9) * 8 : 0
@@ -1544,6 +1604,15 @@ export function renderSceneV2Html(
     }
   }
 
+  const hasStageHosts = !isVert
+    && (scene.character_presence ?? 'auto') !== 'visual_only'
+    && (scene.character_presence ?? 'auto') !== 'mini_pip'
+    && (scene.characters?.length ?? 0) > 0
+  const telopMaxW = hasStageHosts ? (w - 640) : (w - 84)
+  const resolvedTelopStyle = (hasExplicitTheme && (!scene.telop_style || scene.telop_style === 'tv_jp'))
+    ? theme.telopDefault
+    : (scene.telop_style ?? 'tv_jp')
+
   return `
     <div style="
       position:relative; width:${w}px; height:${h}px; overflow:hidden;
@@ -1551,18 +1620,19 @@ export function renderSceneV2Html(
       transform: translate(${shakeX.toFixed(1)}px, ${shakeY.toFixed(1)}px);
       background:${bgTransparent ? 'transparent' : pal.background};
     ">
-      <div style="position:absolute; inset:0; transform:${camTransform || 'none'}; transform-origin:center center;">
-        ${renderBackgroundLayer(scene, runtime, frame, fps, w, h)}
+      <div style="position:absolute; inset:0; transform:${camTransform || 'none'}; transform-origin:center center; ${hasExplicitTheme && theme.stageFilterCss ? `filter:${theme.stageFilterCss};` : ''}">
+        ${renderBackgroundLayer(scene, themedRuntime, frame, fps, w, h)}
         ${fx.includes('shuchusen') ? renderShuchusenSvg(frame, w, h, pal.accent) : ''}
         ${fx.includes('sparkle') ? renderParticlesSvg('sparkle', frame, fps, w, h, pal.accent) : ''}
         ${fx.includes('bokeh') ? renderParticlesSvg('bokeh', frame, fps, w, h, pal.accent) : ''}
         ${fx.includes('rain') ? renderParticlesSvg('rain', frame, fps, w, h, pal.accent) : ''}
         ${fx.includes('vignette') ? '<div style="position:absolute; inset:0; pointer-events:none; box-shadow:inset 0 0 180px rgba(0,0,0,0.62);"></div>' : ''}
-        ${renderTemplateBody(scene, frame, fps, runtime, w, h)}
+        ${renderTemplateBody(scene, frame, fps, themedRuntime, w, h)}
       </div>
-      ${renderChapterHeaderHtml(scene.title_ja, runtime.channelName, pal)}
+      ${hasExplicitTheme ? renderGenreAtmosphereOverlayHtml(theme, frame, fps, w, h) : ''}
+      ${renderChapterHeaderHtml(scene.title_ja, runtime.channelName, pal, hasExplicitTheme ? theme.headerStyle : 'pill', theme.secondaryAccent)}
       ${renderReactionBadgeHtml(scene.reaction_badge ?? 'none', frame, fps)}
-      ${runtime.burnSubtitles ? renderTelopHtml(subText, scene.telop_style ?? 'tv_jp', w, h, pal, {
+      ${runtime.burnSubtitles ? renderTelopHtml(subText, resolvedTelopStyle, w, h, pal, {
     frame,
     fps,
     cueStartFrame: activeCue?.start_frame ?? 0,
@@ -1571,6 +1641,8 @@ export function renderSceneV2Html(
     audioEnvelope: scene.audio_envelope,
     kinetic: scene.kinetic_telop !== false,
     keywordHighlights: scene.keyword_highlights ?? [],
+    maxWidthOverride: telopMaxW,
+    secondaryAccent: theme.secondaryAccent,
   }) : ''}
       ${runtime.showProgressBar ? renderProgressBarHtml(runtime.sceneIndex, runtime.totalScenes, sceneProgress, pal.accent) : ''}
       ${renderTransitionStingerHtml(scene.transition_stinger, runtime.sceneIndex, frame, scene.duration_frames, fps, w, h, pal.accent)}

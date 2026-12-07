@@ -1,8 +1,19 @@
-import type { Character, CharacterAura, CharacterEntrance, CharacterExit, Emotion, Motion } from '../types'
-import { easeOutBack, easeOutCubic, escapeHtml } from './easing'
+import type {
+  Character,
+  CharacterAura,
+  CharacterEntrance,
+  CharacterExit,
+  CharacterFraming,
+  CharacterRenderStyle,
+  Emotion,
+  Motion,
+  RigId,
+} from '../types'
+import { easeOutBack, easeOutCubic } from './easing'
 
 export interface AvatarRenderConfig {
-  archetype?: string
+  archetype?: RigId
+  render_style?: CharacterRenderStyle
   hair_style?: string
   hair_color?: string
   skin_color?: string
@@ -10,39 +21,207 @@ export interface AvatarRenderConfig {
   outfit_color?: string
   accent_color?: string
   eye_color?: string
-  eye_style?: 'anime' | 'round' | 'sharp' | 'gentle'
-  facial_detail?: 'none' | 'blush' | 'freckles' | 'beard' | 'mustache'
-  accessory?: string
+  eye_style?: 'anime' | 'round'
+  facial_detail?: string
+  accessory?: 'none' | 'tie' | 'glasses' | 'hair' | 'headphones' | 'hat' | 'ribbon' | 'bowtie'
   hand_prop?: string
   species?: string
-  recommended_voice?: string
-  persona_bio?: string
-  speech_style?: string
-  catchphrase_ja?: string
-  custom_svg_parts?: Record<string, string>
-  expression_sprites?: Record<string, string>
+  framing?: CharacterFraming
+  sprite_asset_id?: string | null
+  blink_asset_id?: string | null
+  mouth_open_asset_id?: string | null
+  expression_sprites?: Record<string, string> | null
+  custom_svg_parts?: Record<string, string> | null
+}
+
+type VisemeShape = 'closed' | 'A' | 'I' | 'U' | 'E' | 'O'
+
+function esc(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+function clampByte(n: number): number {
+  return Math.max(0, Math.min(255, Math.round(n)))
+}
+
+function parseHex(hex: string): [number, number, number] {
+  const clean = (hex || '#3B82F6').replace('#', '').trim()
+  if (clean.length === 3) {
+    return [
+      parseInt(clean[0] + clean[0], 16) || 60,
+      parseInt(clean[1] + clean[1], 16) || 120,
+      parseInt(clean[2] + clean[2], 16) || 220,
+    ]
+  }
+  if (clean.length >= 6) {
+    return [
+      parseInt(clean.slice(0, 2), 16) || 60,
+      parseInt(clean.slice(2, 4), 16) || 120,
+      parseInt(clean.slice(4, 6), 16) || 220,
+    ]
+  }
+  return [59, 130, 246]
 }
 
 function shadeHex(hex: string, delta: number): string {
-  const m = /^#?([0-9a-f]{6})$/i.exec((hex || '').trim())
-  if (!m) return hex || '#3B82F6'
-  const num = parseInt(m[1], 16)
-  const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)))
-  const r = clamp(((num >> 16) & 0xff) + delta)
-  const g = clamp(((num >> 8) & 0xff) + delta)
-  const b = clamp((num & 0xff) + delta)
-  return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`
+  const [r, g, b] = parseHex(hex)
+  const toHex = (v: number) => clampByte(v).toString(16).padStart(2, '0')
+  return `#${toHex(r + delta)}${toHex(g + delta)}${toHex(b + delta)}`
 }
 
-function hashId(seed: string): string {
+function mixHex(hexA: string, hexB: string, t: number): string {
+  const [r1, g1, b1] = parseHex(hexA)
+  const [r2, g2, b2] = parseHex(hexB)
+  const k = Math.max(0, Math.min(1, t))
+  const toHex = (v: number) => clampByte(v).toString(16).padStart(2, '0')
+  return `#${toHex(r1 + (r2 - r1) * k)}${toHex(g1 + (g2 - g1) * k)}${toHex(b1 + (b2 - b1) * k)}`
+}
+
+function hashNum(seed: string): number {
   let h = 2166136261
   for (let i = 0; i < seed.length; i++) {
     h ^= seed.charCodeAt(i)
     h = Math.imul(h, 16777619)
   }
-  return (h >>> 0).toString(36)
+  return h >>> 0
 }
 
+function hashId(seed: string): string {
+  return hashNum(seed).toString(36)
+}
+
+/**
+ * 5-tap Gaussian temporal smoother on audio_envelope so jaw/viseme & gestures
+ * glide organically with zero single-frame jitter.
+ */
+export function computeSmoothedSpeechAmp(
+  mouthAmp: number,
+  frame: number,
+  envelope?: number[],
+): number {
+  if (!envelope || envelope.length === 0) {
+    return Math.max(0, Math.min(1, mouthAmp))
+  }
+  const weights = [0.1, 0.22, 0.36, 0.22, 0.1]
+  let acc = 0
+  let wSum = 0
+  for (let offset = -2; offset <= 2; offset++) {
+    const idx = Math.max(0, Math.min(envelope.length - 1, frame + offset))
+    const val = envelope[idx]
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      const w = weights[offset + 2]
+      acc += val * w
+      wSum += w
+    }
+  }
+  return wSum > 0 ? Math.max(0, Math.min(1, acc / wSum)) : Math.max(0, Math.min(1, mouthAmp))
+}
+
+/**
+ * Natural 200ms (6-frame @ 30fps) cosine-eased eyelid blink curve with periodic double-blinks.
+ */
+export function computeBlinkOpenness(frame: number, fps: number, charSeed: number): number {
+  const safeFps = Math.max(15, fps)
+  const period = Math.round(safeFps * 3.4)
+  const blinkFrames = Math.max(4, Math.round(safeFps * 0.20))
+  const shifted = frame + (charSeed % period)
+  const cycleIdx = Math.floor(shifted / period)
+  const local = shifted % period
+
+  const evalSingleBlink = (t: number): number => {
+    if (t < 0 || t >= blinkFrames) return 1
+    const u = t / blinkFrames
+    const closeCurve = u < 0.38
+      ? Math.sin((u / 0.38) * (Math.PI / 2))
+      : Math.cos(((u - 0.38) / 0.62) * (Math.PI / 2))
+    return Math.max(0.05, 1 - 0.95 * closeCurve)
+  }
+
+  let open = evalSingleBlink(local)
+  if (cycleIdx % 3 === 1) {
+    const secondStart = blinkFrames + Math.max(2, Math.round(safeFps * 0.11))
+    open = Math.min(open, evalSingleBlink(local - secondStart))
+  }
+  return open
+}
+
+const VOWEL_MAP_JA: Record<string, Exclude<VisemeShape, 'closed'>> = {
+  あ: 'A', か: 'A', さ: 'A', た: 'A', な: 'A', は: 'A', ま: 'A', や: 'A', ら: 'A', わ: 'A',
+  が: 'A', ざ: 'A', だ: 'A', ば: 'A', ぱ: 'A', ゃ: 'A', ぁ: 'A',
+  ア: 'A', カ: 'A', サ: 'A', タ: 'A', ナ: 'A', ハ: 'A', マ: 'A', ヤ: 'A', ラ: 'A', ワ: 'A',
+  ガ: 'A', ザ: 'A', ダ: 'A', バ: 'A', パ: 'A', ャ: 'A', ァ: 'A',
+  い: 'I', き: 'I', し: 'I', ち: 'I', に: 'I', ひ: 'I', み: 'I', り: 'I',
+  ぎ: 'I', じ: 'I', ぢ: 'I', び: 'I', ぴ: 'I', ぃ: 'I',
+  イ: 'I', キ: 'I', シ: 'I', チ: 'I', ニ: 'I', ヒ: 'I', ミ: 'I', リ: 'I',
+  ギ: 'I', ジ: 'I', ヂ: 'I', ビ: 'I', ピ: 'I', ィ: 'I',
+  う: 'U', く: 'U', す: 'U', つ: 'U', ぬ: 'U', ふ: 'U', む: 'U', ゆ: 'U', る: 'U',
+  ぐ: 'U', ず: 'U', づ: 'U', ぶ: 'U', ぷ: 'U', ゅ: 'U', ぅ: 'U', ん: 'U',
+  ウ: 'U', ク: 'U', ス: 'U', ツ: 'U', ヌ: 'U', フ: 'U', ム: 'U', ユ: 'U', ル: 'U',
+  グ: 'U', ズ: 'U', ヅ: 'U', ブ: 'U', プ: 'U', ュ: 'U', ゥ: 'U', ン: 'U',
+  え: 'E', け: 'E', せ: 'E', て: 'E', ね: 'E', へ: 'E', め: 'E', れ: 'E',
+  げ: 'E', ぜ: 'E', で: 'E', べ: 'E', ぺ: 'E', ぇ: 'E',
+  エ: 'E', ケ: 'E', セ: 'E', テ: 'E', ネ: 'E', ヘ: 'E', メ: 'E', レ: 'E',
+  ゲ: 'E', ゼ: 'E', デ: 'E', ベ: 'E', ペ: 'E', ェ: 'E',
+  お: 'O', こ: 'O', そ: 'O', と: 'O', の: 'O', ほ: 'O', も: 'O', よ: 'O', ろ: 'O', を: 'O',
+  ご: 'O', ぞ: 'O', ど: 'O', ぼ: 'O', ぽ: 'O', ょ: 'O', ぉ: 'O',
+  オ: 'O', コ: 'O', ソ: 'O', ト: 'O', ノ: 'O', ホ: 'O', モ: 'O', ヨ: 'O', ロ: 'O', ヲ: 'O',
+  ゴ: 'O', ゾ: 'O', ド: 'O', ボ: 'O', ポ: 'O', ョ: 'O', ォ: 'O',
+}
+
+export function resolveJapaneseViseme(
+  isSpeaking: boolean,
+  smoothAmp: number,
+  frame: number,
+  fps: number,
+  speechText?: string,
+  phraseProgress = 0.5,
+  emotion: Emotion = 'neutral',
+): VisemeShape {
+  if (!isSpeaking || smoothAmp < 0.14) {
+    if (emotion === 'surprised') return 'O'
+    return 'closed'
+  }
+  const clean = (speechText ?? '').replace(/[\s、。！？「」（）・…]/g, '')
+  let kanaVowel: Exclude<VisemeShape, 'closed'> | null = null
+  if (clean.length > 0) {
+    const idx = Math.max(0, Math.min(clean.length - 1, Math.floor(phraseProgress * clean.length)))
+    for (let probe = idx; probe >= Math.max(0, idx - 2); probe--) {
+      const ch = clean[probe]
+      if (ch && VOWEL_MAP_JA[ch]) {
+        kanaVowel = VOWEL_MAP_JA[ch]
+        break
+      }
+    }
+    if (!kanaVowel) {
+      const code = clean.charCodeAt(idx)
+      const cycle: Exclude<VisemeShape, 'closed'>[] = ['A', 'E', 'I', 'O', 'U']
+      kanaVowel = cycle[code % cycle.length]
+    }
+  } else {
+    const beat = Math.floor((frame / Math.max(15, fps)) * 6.5)
+    const fallbackCycle: Exclude<VisemeShape, 'closed'>[] = ['A', 'E', 'O', 'I', 'A', 'U']
+    kanaVowel = fallbackCycle[beat % fallbackCycle.length]
+  }
+
+  if (smoothAmp > 0.66 && (kanaVowel === 'U' || kanaVowel === 'I')) {
+    return kanaVowel === 'U' ? 'O' : 'E'
+  }
+  if (smoothAmp < 0.27 && kanaVowel === 'A') {
+    return 'E'
+  }
+  return kanaVowel
+}
+
+/**
+ * Dual-Engine Shaders:
+ * - 2D Anime Cel-Shaded gradients (crisp cel tones)
+ * - 3D Stylized Clay/Nendoroid PBR shaders (spherical subsurface light, volumetric hair cylinders,
+ *   acrylic dome reflections, soft ambient occlusion filters)
+ */
 function buildAvatarDefs(
   uid: string,
   skinColor: string,
@@ -50,138 +229,190 @@ function buildAvatarDefs(
   outfitColor: string,
   eyeColor: string,
   accent: string,
+  is3d: boolean,
 ): string {
-  const skinSub = shadeHex(skinColor, -14)
-  const hairTop = shadeHex(hairColor, 26)
-  const hairDeep = shadeHex(hairColor, -28)
-  const outfitTop = shadeHex(outfitColor, 18)
-  const outfitDeep = shadeHex(outfitColor, -28)
-  const eyeTop = shadeHex(eyeColor, -42)
-  const eyeBottom = shadeHex(eyeColor, 62)
+  const skinHi = shadeHex(skinColor, is3d ? 24 : 12)
+  const skinMid = skinColor
+  const skinWarm = mixHex(skinColor, '#FDA4AF', is3d ? 0.24 : 0.12)
+  const skinDeep = shadeHex(skinColor, is3d ? -38 : -18)
+
+  const hairHi = shadeHex(hairColor, is3d ? 58 : 28)
+  const hairDeep = shadeHex(hairColor, is3d ? -52 : -36)
+  const outfitHi = shadeHex(outfitColor, is3d ? 36 : 18)
+  const outfitDeep = shadeHex(outfitColor, is3d ? -48 : -34)
+  const eyeTop = shadeHex(eyeColor, -58)
+  const eyeBright = shadeHex(eyeColor, 64)
+
+  const filter3d = is3d
+    ? `
+      <filter id="${uid}_ao" x="-20%" y="-20%" width="140%" height="140%">
+        <feDropShadow dx="0" dy="3.2" stdDeviation="2.6" flood-color="#0F172A" flood-opacity="0.28"/>
+      </filter>
+      <filter id="${uid}_softglow" x="-30%" y="-30%" width="160%" height="160%">
+        <feGaussianBlur stdDeviation="2.4"/>
+      </filter>
+    `
+    : ''
 
   return `
     <defs>
-      <linearGradient id="${uid}_skin" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stop-color="${skinColor}"/>
-        <stop offset="100%" stop-color="${skinSub}"/>
-      </linearGradient>
-      <linearGradient id="${uid}_hair" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stop-color="${hairTop}"/>
-        <stop offset="65%" stop-color="${hairColor}"/>
-        <stop offset="100%" stop-color="${hairDeep}"/>
-      </linearGradient>
-      <linearGradient id="${uid}_outfit" x1="0" y1="0" x2="0.15" y2="1">
-        <stop offset="0%" stop-color="${outfitTop}"/>
-        <stop offset="70%" stop-color="${outfitColor}"/>
-        <stop offset="100%" stop-color="${outfitDeep}"/>
-      </linearGradient>
-      <linearGradient id="${uid}_iris" x1="0" y1="0" x2="0" y2="1">
+      ${filter3d}
+      ${is3d ? `
+        <radialGradient id="${uid}_skin" cx="38%" cy="30%" r="68%" fx="34%" fy="26%">
+          <stop offset="0%" stop-color="${skinHi}"/>
+          <stop offset="48%" stop-color="${skinMid}"/>
+          <stop offset="80%" stop-color="${skinWarm}"/>
+          <stop offset="100%" stop-color="${skinDeep}"/>
+        </radialGradient>
+        <radialGradient id="${uid}_hair" cx="34%" cy="22%" r="76%" fx="30%" fy="18%">
+          <stop offset="0%" stop-color="${hairHi}"/>
+          <stop offset="44%" stop-color="${hairColor}"/>
+          <stop offset="100%" stop-color="${hairDeep}"/>
+        </radialGradient>
+        <linearGradient id="${uid}_hair_strand" x1="15%" y1="0%" x2="85%" y2="100%">
+          <stop offset="0%" stop-color="${hairHi}"/>
+          <stop offset="45%" stop-color="${hairColor}"/>
+          <stop offset="100%" stop-color="${hairDeep}"/>
+        </linearGradient>
+        <radialGradient id="${uid}_outfit" cx="36%" cy="24%" r="78%">
+          <stop offset="0%" stop-color="${outfitHi}"/>
+          <stop offset="52%" stop-color="${outfitColor}"/>
+          <stop offset="100%" stop-color="${outfitDeep}"/>
+        </radialGradient>
+      ` : `
+        <linearGradient id="${uid}_skin" x1="20%" y1="0%" x2="80%" y2="100%">
+          <stop offset="0%" stop-color="${skinHi}"/>
+          <stop offset="68%" stop-color="${skinMid}"/>
+          <stop offset="100%" stop-color="${skinDeep}"/>
+        </linearGradient>
+        <linearGradient id="${uid}_hair" x1="18%" y1="0%" x2="82%" y2="100%">
+          <stop offset="0%" stop-color="${hairHi}"/>
+          <stop offset="52%" stop-color="${hairColor}"/>
+          <stop offset="100%" stop-color="${hairDeep}"/>
+        </linearGradient>
+        <linearGradient id="${uid}_hair_strand" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="${shadeHex(hairColor, 18)}"/>
+          <stop offset="65%" stop-color="${hairColor}"/>
+          <stop offset="100%" stop-color="${hairDeep}"/>
+        </linearGradient>
+        <linearGradient id="${uid}_outfit" x1="15%" y1="0%" x2="85%" y2="100%">
+          <stop offset="0%" stop-color="${outfitHi}"/>
+          <stop offset="58%" stop-color="${outfitColor}"/>
+          <stop offset="100%" stop-color="${outfitDeep}"/>
+        </linearGradient>
+      `}
+      <linearGradient id="${uid}_iris" x1="0%" y1="0%" x2="0%" y2="100%">
         <stop offset="0%" stop-color="${eyeTop}"/>
-        <stop offset="52%" stop-color="${eyeColor}"/>
-        <stop offset="100%" stop-color="${eyeBottom}"/>
+        <stop offset="50%" stop-color="${eyeColor}"/>
+        <stop offset="100%" stop-color="${eyeBright}"/>
       </linearGradient>
-      <linearGradient id="${uid}_visor" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0%" stop-color="#0F172A"/>
-        <stop offset="60%" stop-color="#090D1A"/>
-        <stop offset="100%" stop-color="#1E293B"/>
+      <radialGradient id="${uid}_blush" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stop-color="#FB7185" stop-opacity="${is3d ? '0.62' : '0.48'}"/>
+        <stop offset="65%" stop-color="#FDA4AF" stop-opacity="0.18"/>
+        <stop offset="100%" stop-color="#FDA4AF" stop-opacity="0"/>
+      </radialGradient>
+      <linearGradient id="${uid}_oral" x1="0%" y1="0%" x2="0%" y2="100%">
+        <stop offset="0%" stop-color="#4A1525"/>
+        <stop offset="100%" stop-color="#881D3A"/>
       </linearGradient>
       <radialGradient id="${uid}_core" cx="50%" cy="50%" r="50%">
         <stop offset="0%" stop-color="#FFFFFF"/>
         <stop offset="45%" stop-color="${accent}"/>
-        <stop offset="100%" stop-color="${shadeHex(accent, -50)}" stop-opacity="0"/>
+        <stop offset="100%" stop-color="${accent}" stop-opacity="0"/>
       </radialGradient>
+      <linearGradient id="${uid}_visor" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#0B1221"/>
+        <stop offset="100%" stop-color="#1E293B"/>
+      </linearGradient>
     </defs>
   `
 }
 
-function getOutfitOverlaySvg(outfitStyle: string, outfitColor: string, accent: string): string {
-  const darkLapel = shadeHex(outfitColor, -34)
+function getOutfitOverlaySvg(
+  outfitStyle: string,
+  outfitColor: string,
+  accent: string,
+  outfitStroke: string,
+  is3d: boolean,
+): string {
+  const darkLapel = shadeHex(outfitColor, -42)
+  const sw = is3d ? '0' : '2.1'
+  const swBold = is3d ? '0' : '2.4'
+  const aoAttr = is3d ? 'opacity="0.96"' : ''
+
   if (outfitStyle === 'lab_coat' || outfitStyle === 'labcoat') {
     return `
-      <!-- Inner vest & shirt -->
-      <polygon points="-18,-2 0,48 18,-2" fill="#E0F2FE" stroke="#0F172A" stroke-width="2"/>
-      <polygon points="0,4 -6,42 0,52 6,42" fill="${accent}" stroke="#0F172A" stroke-width="2"/>
-      <!-- Crisp White Open Lab Coat -->
-      <path d="M -46 0 L -18 0 L -14 122 L -48 122 Q -52 62 -46 0 Z" fill="#F8FAFC" stroke="#0F172A" stroke-width="3.2"/>
-      <path d="M 46 0 L 18 0 L 14 122 L 48 122 Q 52 62 46 0 Z" fill="#F8FAFC" stroke="#0F172A" stroke-width="3.2"/>
-      <!-- Coat Lapels -->
-      <polygon points="-18,0 -34,26 -16,54" fill="#E2E8F0" stroke="#0F172A" stroke-width="2.4" stroke-linejoin="round"/>
-      <polygon points="18,0 34,26 16,54" fill="#E2E8F0" stroke="#0F172A" stroke-width="2.4" stroke-linejoin="round"/>
-      <!-- Breast Pocket + Pen + ID Badge -->
-      <rect x="20" y="42" width="20" height="24" rx="4" fill="#EFF6FF" stroke="#0F172A" stroke-width="2.2"/>
-      <line x1="25" y1="36" x2="25" y2="48" stroke="#EF4444" stroke-width="3" stroke-linecap="round"/>
-      <line x1="31" y1="37" x2="31" y2="48" stroke="#0284C7" stroke-width="3" stroke-linecap="round"/>
+      <polygon points="-18,-3 0,48 18,-3" fill="#E0F2FE" stroke="${outfitStroke}" stroke-width="${sw}"/>
+      <path d="M -45 0 L -15 0 L -19 124 L -44 124 Z" fill="${is3d ? '#F1F5F9' : '#F8FAFC'}" stroke="#64748B" stroke-width="${swBold}" ${aoAttr}/>
+      <path d="M 45 0 L 15 0 L 19 124 L 44 124 Z" fill="${is3d ? '#F1F5F9' : '#F8FAFC'}" stroke="#64748B" stroke-width="${swBold}" ${aoAttr}/>
+      <polygon points="-15,0 -30,28 -16,46" fill="#E2E8F0" stroke="#64748B" stroke-width="${sw}"/>
+      <polygon points="15,0 30,28 16,46" fill="#E2E8F0" stroke="#64748B" stroke-width="${sw}"/>
+      <rect x="21" y="54" width="16" height="19" rx="3.5" fill="#FFFFFF" stroke="#94A3B8" stroke-width="${is3d ? '1' : '1.8'}"/>
+      <line x1="25" y1="49" x2="25" y2="57" stroke="${accent}" stroke-width="2.8" stroke-linecap="round"/>
+      <line x1="31" y1="50" x2="31" y2="57" stroke="#0EA5E9" stroke-width="2.6" stroke-linecap="round"/>
     `
   }
   if (outfitStyle === 'blazer' || outfitStyle === 'suit' || outfitStyle === 'detective') {
     return `
-      <!-- Crisp White Dress Shirt V -->
-      <polygon points="-18,-2 0,54 18,-2" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.4"/>
-      <!-- Tailored Lapels -->
-      <polygon points="-18,-2 -36,24 -16,58 0,54" fill="${darkLapel}" stroke="#0F172A" stroke-width="2.4" stroke-linejoin="round"/>
-      <polygon points="18,-2 36,24 16,58 0,54" fill="${darkLapel}" stroke="#0F172A" stroke-width="2.4" stroke-linejoin="round"/>
-      <!-- Ribbon / Tie Accent & Gold Buttons -->
-      <polygon points="0,6 -7,44 0,54 7,44" fill="${accent}" stroke="#0F172A" stroke-width="2.2"/>
-      <circle cx="0" cy="72" r="3.5" fill="${accent}" stroke="#0F172A" stroke-width="1.6"/>
-      <circle cx="0" cy="90" r="3.5" fill="${accent}" stroke="#0F172A" stroke-width="1.6"/>
-      <rect x="18" y="34" width="16" height="5" rx="2" fill="${accent}" stroke="#0F172A" stroke-width="1.6"/>
+      <polygon points="-19,-3 0,52 19,-3" fill="#FFFFFF" stroke="${outfitStroke}" stroke-width="${sw}"/>
+      <polygon points="-19,-3 -33,30 -13,52 0,52" fill="${darkLapel}" stroke="${outfitStroke}" stroke-width="${sw}" stroke-linejoin="round"/>
+      <polygon points="19,-3 33,30 13,52 0,52" fill="${darkLapel}" stroke="${outfitStroke}" stroke-width="${sw}" stroke-linejoin="round"/>
+      <circle cx="0" cy="68" r="3.2" fill="${accent}"/>
+      <circle cx="0" cy="88" r="3.2" fill="${accent}"/>
+      <rect x="17" y="40" width="15" height="4.5" rx="2" fill="${accent}"/>
     `
   }
   if (outfitStyle === 'cardigan' || outfitStyle === 'sweater') {
     return `
-      <polygon points="-16,-2 0,38 16,-2" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.2"/>
-      <path d="M -17 -2 L 0 42 L 17 -2" fill="none" stroke="${darkLapel}" stroke-width="5" stroke-linecap="round"/>
-      <line x1="0" y1="42" x2="0" y2="118" stroke="${darkLapel}" stroke-width="3.5"/>
-      <circle cx="-6" cy="58" r="3" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.5"/>
-      <circle cx="-6" cy="78" r="3" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.5"/>
-      <circle cx="-6" cy="98" r="3" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.5"/>
+      <polygon points="-18,-3 0,44 18,-3" fill="#FFFFFF" stroke="${outfitStroke}" stroke-width="${sw}"/>
+      <path d="M -19 -3 L 0 46 L 19 -3" fill="none" stroke="${darkLapel}" stroke-width="4.6" stroke-linecap="round"/>
+      <line x1="0" y1="46" x2="0" y2="122" stroke="${darkLapel}" stroke-width="3"/>
+      <circle cx="-6" cy="60" r="2.8" fill="#FFFBEB" stroke="${outfitStroke}" stroke-width="${is3d ? '0' : '1.2'}"/>
+      <circle cx="-6" cy="80" r="2.8" fill="#FFFBEB" stroke="${outfitStroke}" stroke-width="${is3d ? '0' : '1.2'}"/>
     `
   }
   if (outfitStyle === 'hoodie') {
     return `
-      <path d="M -32 0 Q 0 24 32 0 Q 22 -8 0 -8 Q -22 -8 -32 0 Z" fill="${darkLapel}" stroke="#0F172A" stroke-width="2.8"/>
-      <line x1="-11" y1="12" x2="-13" y2="46" stroke="#F8FAFC" stroke-width="3.5" stroke-linecap="round"/>
-      <line x1="11" y1="12" x2="13" y2="46" stroke="#F8FAFC" stroke-width="3.5" stroke-linecap="round"/>
-      <circle cx="-13" cy="47" r="3" fill="${accent}"/>
-      <circle cx="13" cy="47" r="3" fill="${accent}"/>
-      <path d="M -28 74 L 28 74 L 34 108 L -34 108 Z" fill="rgba(15,23,42,0.18)" stroke="#0F172A" stroke-width="2.4"/>
+      <path d="M -34 1 Q 0 24 34 1 Q 22 -8 0 -8 Q -22 -8 -34 1 Z" fill="${darkLapel}" stroke="${outfitStroke}" stroke-width="${swBold}"/>
+      <line x1="-11" y1="13" x2="-13" y2="46" stroke="#F8FAFC" stroke-width="3.2" stroke-linecap="round"/>
+      <line x1="11" y1="13" x2="13" y2="46" stroke="#F8FAFC" stroke-width="3.2" stroke-linecap="round"/>
+      <circle cx="-13" cy="47" r="3.2" fill="${accent}"/>
+      <circle cx="13" cy="47" r="3.2" fill="${accent}"/>
     `
   }
   if (outfitStyle === 'seifuku') {
     return `
-      <polygon points="-44,2 0,44 44,2 32,-2 -32,-2" fill="#FFFFFF" stroke="#0F172A" stroke-width="3" stroke-linejoin="round"/>
-      <polyline points="-38,6 0,38 38,6" fill="none" stroke="${outfitColor}" stroke-width="3"/>
-      <polygon points="-13,30 13,30 0,68" fill="${accent}" stroke="#0F172A" stroke-width="2.4"/>
-      <circle cx="0" cy="32" r="5.5" fill="#FFFFFF" stroke="#0F172A" stroke-width="2"/>
+      <polygon points="-44,2 0,44 44,2 32,-3 -32,-3" fill="#FFFFFF" stroke="${outfitStroke}" stroke-width="${swBold}" stroke-linejoin="round"/>
+      <polyline points="-37,6 0,37 37,6" fill="none" stroke="${outfitColor}" stroke-width="2.6"/>
+      <polygon points="-13,30 13,30 0,68" fill="${accent}" stroke="${outfitStroke}" stroke-width="${sw}"/>
+      <circle cx="0" cy="32" r="5.2" fill="#FFFFFF" stroke="${outfitStroke}" stroke-width="${is3d ? '0' : '1.6'}"/>
     `
   }
   if (outfitStyle === 'kimono') {
     return `
-      <polygon points="-20,-2 16,66 -20,66" fill="#F8FAFC" stroke="#0F172A" stroke-width="2.4"/>
-      <line x1="-22" y1="0" x2="22" y2="70" stroke="${accent}" stroke-width="5.5"/>
-      <line x1="22" y1="0" x2="-6" y2="44" stroke="${accent}" stroke-width="5.5"/>
-      <rect x="-44" y="66" width="88" height="22" rx="5" fill="${accent}" stroke="#0F172A" stroke-width="3"/>
-      <line x1="-42" y1="77" x2="42" y2="77" stroke="#FFFBEB" stroke-width="2" opacity="0.7"/>
+      <polygon points="-20,-2 16,66 -20,66" fill="#F8FAFC" stroke="${outfitStroke}" stroke-width="${sw}"/>
+      <line x1="-22" y1="0" x2="22" y2="70" stroke="${accent}" stroke-width="5.2"/>
+      <line x1="22" y1="0" x2="-6" y2="44" stroke="${accent}" stroke-width="5.2"/>
+      <rect x="-45" y="66" width="90" height="22" rx="5" fill="${accent}" stroke="${outfitStroke}" stroke-width="${swBold}"/>
     `
   }
   if (outfitStyle === 'astronaut') {
     return `
-      <rect x="-26" y="24" width="52" height="38" rx="8" fill="#E2E8F0" stroke="#0F172A" stroke-width="2.8"/>
-      <circle cx="-11" cy="43" r="5.5" fill="#EF4444" stroke="#0F172A" stroke-width="1.8"/>
-      <circle cx="9" cy="43" r="5.5" fill="#22D3EE" stroke="#0F172A" stroke-width="1.8"/>
-      <rect x="-38" y="74" width="76" height="12" rx="4" fill="${accent}" stroke="#0F172A" stroke-width="2.4"/>
+      <rect x="-26" y="24" width="52" height="38" rx="8" fill="#E2E8F0" stroke="#334155" stroke-width="${swBold}"/>
+      <circle cx="-11" cy="43" r="5.5" fill="#EF4444"/>
+      <circle cx="9" cy="43" r="5.5" fill="#22D3EE"/>
+      <rect x="-38" y="74" width="76" height="12" rx="4" fill="${accent}"/>
     `
   }
   if (outfitStyle === 'apron') {
     return `
-      <rect x="-28" y="16" width="56" height="94" rx="10" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.8"/>
-      <rect x="-16" y="56" width="32" height="24" rx="5" fill="${accent}" opacity="0.85" stroke="#0F172A" stroke-width="2"/>
+      <rect x="-28" y="16" width="56" height="96" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="${sw}"/>
+      <rect x="-16" y="56" width="32" height="24" rx="5" fill="${accent}" opacity="0.9"/>
     `
   }
-  // Clean casual collar + trim
   return `
-    <path d="M -20 0 Q 0 18 20 0" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round"/>
-    <line x1="-34" y1="106" x2="34" y2="106" stroke="${accent}" stroke-width="4" opacity="0.85"/>
+    <path d="M -20 0 Q 0 18 20 0" fill="none" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round"/>
+    <line x1="-34" y1="98" x2="34" y2="98" stroke="${accent}" stroke-width="3.8" opacity="0.85"/>
   `
 }
 
@@ -190,306 +421,558 @@ function getHandPropSvg(handProp: string, hx: number, hy: number, accent: string
   const wrap = (inner: string) => `<g transform="translate(${hx.toFixed(1)}, ${hy.toFixed(1)})">${inner}</g>`
   if (handProp === 'pointer') {
     return wrap(`
-      <line x1="0" y1="0" x2="42" y2="-72" stroke="#1E293B" stroke-width="5.5" stroke-linecap="round"/>
-      <line x1="20" y1="-34" x2="42" y2="-72" stroke="#F8FAFC" stroke-width="3" stroke-linecap="round"/>
-      <circle cx="42" cy="-72" r="8" fill="${accent}" stroke="#0F172A" stroke-width="2.8"/>
-      <circle cx="40" cy="-74" r="2.5" fill="#FFFFFF"/>
+      <line x1="0" y1="0" x2="36" y2="-66" stroke="#1E293B" stroke-width="4.6" stroke-linecap="round"/>
+      <line x1="16" y1="-30" x2="36" y2="-66" stroke="#F8FAFC" stroke-width="2.4" stroke-linecap="round"/>
+      <circle cx="36" cy="-66" r="7.2" fill="${accent}" stroke="#1E293B" stroke-width="2.2"/>
+      <circle cx="34" cy="-68" r="2.2" fill="#FFFFFF"/>
     `)
   }
   if (handProp === 'coffee') {
     const s = Math.sin(sec * 3) * 3.5
     return wrap(`
-      <path d="M 11 -10 Q 21 -10 21 -2 Q 21 6 11 6" fill="none" stroke="#FFFFFF" stroke-width="3.5"/>
-      <rect x="-13" y="-16" width="25" height="28" rx="5" fill="#FFFFFF" stroke="#0F172A" stroke-width="3"/>
-      <rect x="-13" y="-7" width="25" height="11" fill="${accent}" opacity="0.85"/>
-      <rect x="-15" y="-20" width="29" height="6" rx="2.5" fill="#78350F" stroke="#0F172A" stroke-width="2"/>
-      <path d="M -4 -25 Q ${(-1 + s).toFixed(1)} -35 -4 -44" fill="none" stroke="#CBD5E1" stroke-width="2.5" stroke-linecap="round"/>
-      <path d="M 5 -23 Q ${(8 - s).toFixed(1)} -33 5 -41" fill="none" stroke="#CBD5E1" stroke-width="2.2" stroke-linecap="round"/>
+      <path d="M 11 -10 Q 19 -10 19 -2 Q 19 6 11 6" fill="none" stroke="#FFFFFF" stroke-width="3"/>
+      <rect x="-11" y="-16" width="22" height="26" rx="5" fill="#FFFFFF" stroke="#334155" stroke-width="2.2"/>
+      <rect x="-11" y="-7" width="22" height="9.5" fill="${accent}" opacity="0.88"/>
+      <rect x="-13" y="-20" width="26" height="5" rx="2.5" fill="#78350F"/>
+      <path d="M -3 -24 Q ${(s).toFixed(1)} -34 -3 -42" fill="none" stroke="#E2E8F0" stroke-width="2.2" stroke-linecap="round"/>
     `)
   }
   if (handProp === 'flask') {
     return wrap(`
-      <path d="M -5 -32 L 5 -32 L 5 -16 L 17 10 Q 18 14 13 14 L -13 14 Q -18 14 -17 10 L -5 -16 Z" fill="#E0F2FE" stroke="#0F172A" stroke-width="3"/>
-      <path d="M -11 -2 L 11 -2 L 15 10 L -15 10 Z" fill="#22D3EE" opacity="0.9"/>
-      <rect x="-7" y="-35" width="14" height="5" rx="2" fill="#F8FAFC" stroke="#0F172A" stroke-width="2.2"/>
-      <circle cx="-2" cy="${(2 - Math.abs(Math.sin(sec * 4)) * 8).toFixed(1)}" r="3" fill="#FFFFFF"/>
-      <circle cx="4" cy="${(5 - Math.abs(Math.cos(sec * 3.5)) * 7).toFixed(1)}" r="2.2" fill="#FFFFFF"/>
+      <path d="M -5 -28 L 5 -28 L 5 -14 L 15 10 Q 16 14 11 14 L -11 14 Q -16 14 -15 10 L -5 -14 Z" fill="#E0F2FE" stroke="#1E293B" stroke-width="2.3"/>
+      <path d="M -10 -2 L 10 -2 L 13 10 L -13 10 Z" fill="#22D3EE" opacity="0.92"/>
+      <rect x="-7" y="-31" width="14" height="4.2" rx="2" fill="#F8FAFC" stroke="#1E293B" stroke-width="1.8"/>
+      <circle cx="-2" cy="${(2 - Math.abs(Math.sin(sec * 4)) * 8).toFixed(1)}" r="2.5" fill="#FFFFFF"/>
     `)
   }
   if (handProp === 'magnifier') {
     return wrap(`
-      <line x1="-2" y1="4" x2="14" y2="-14" stroke="#78350F" stroke-width="6.5" stroke-linecap="round"/>
-      <circle cx="24" cy="-26" r="16" fill="rgba(186,230,253,0.72)" stroke="#0F172A" stroke-width="4"/>
-      <path d="M 16 -33 A 10 10 0 0 1 28 -34" fill="none" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round"/>
+      <line x1="-2" y1="4" x2="12" y2="-12" stroke="#78350F" stroke-width="5.5" stroke-linecap="round"/>
+      <circle cx="22" cy="-24" r="14.5" fill="rgba(186,230,253,0.72)" stroke="#1E293B" stroke-width="3.2"/>
+      <path d="M 14 -30 A 9 9 0 0 1 26 -31" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round"/>
     `)
   }
   if (handProp === 'book' || handProp === 'clipboard') {
     const isBook = handProp === 'book'
     return wrap(`
-      <rect x="-18" y="-28" width="35" height="40" rx="5" fill="${isBook ? accent : '#E2E8F0'}" stroke="#0F172A" stroke-width="3"/>
-      <rect x="-13" y="-23" width="25" height="30" rx="2" fill="#FFFFFF"/>
-      ${!isBook ? '<rect x="-8" y="-32" width="16" height="7" rx="2" fill="#475569" stroke="#0F172A" stroke-width="2"/>' : ''}
-      <line x1="-8" y1="-14" x2="7" y2="-14" stroke="#334155" stroke-width="2.6" stroke-linecap="round"/>
-      <line x1="-8" y1="-6" x2="8" y2="-6" stroke="#334155" stroke-width="2.6" stroke-linecap="round"/>
-      <line x1="-8" y1="2" x2="4" y2="2" stroke="${accent}" stroke-width="3" stroke-linecap="round"/>
+      <rect x="-16" y="-26" width="32" height="36" rx="4.5" fill="${isBook ? accent : '#E2E8F0'}" stroke="#1E293B" stroke-width="2.3"/>
+      <rect x="-11" y="-21" width="22" height="26" rx="2" fill="#FFFFFF"/>
+      <line x1="-7" y1="-12" x2="6" y2="-12" stroke="#334155" stroke-width="2.2" stroke-linecap="round"/>
+      <line x1="-7" y1="-5" x2="7" y2="-5" stroke="#334155" stroke-width="2.2" stroke-linecap="round"/>
+      <line x1="-7" y1="2" x2="4" y2="2" stroke="${accent}" stroke-width="2.5" stroke-linecap="round"/>
     `)
   }
   if (handProp === 'mic') {
     return wrap(`
-      <line x1="0" y1="2" x2="7" y2="-22" stroke="#334155" stroke-width="6.5" stroke-linecap="round"/>
-      <circle cx="9" cy="-30" r="11" fill="#1E293B" stroke="#0F172A" stroke-width="3"/>
-      <line x1="1" y1="-30" x2="17" y2="-30" stroke="${accent}" stroke-width="2.5"/>
+      <line x1="0" y1="2" x2="7" y2="-20" stroke="#334155" stroke-width="5.5" stroke-linecap="round"/>
+      <circle cx="9" cy="-28" r="10" fill="#1E293B" stroke="#0F172A" stroke-width="2.3"/>
+      <line x1="1" y1="-28" x2="17" y2="-28" stroke="${accent}" stroke-width="2.2"/>
     `)
   }
   if (handProp === 'phone' || handProp === 'tablet') {
-    const w = handProp === 'tablet' ? 34 : 20
-    const h = handProp === 'tablet' ? 42 : 32
+    const w = handProp === 'tablet' ? 30 : 18
+    const h = handProp === 'tablet' ? 38 : 28
     return wrap(`
-      <rect x="${-w / 2}" y="${-h + 6}" width="${w}" height="${h}" rx="5" fill="#0F172A" stroke="#1E293B" stroke-width="2.8"/>
-      <rect x="${-w / 2 + 3}" y="${-h + 10}" width="${w - 6}" height="${h - 9}" rx="2.5" fill="#0284C7"/>
-      <line x1="${-w / 2 + 6}" y1="${-h + 17}" x2="${w / 2 - 6}" y2="${-h + 17}" stroke="#BAE6FD" stroke-width="2.5" stroke-linecap="round"/>
-      <line x1="${-w / 2 + 6}" y1="${-h + 24}" x2="${w / 2 - 9}" y2="${-h + 24}" stroke="${accent}" stroke-width="2.5" stroke-linecap="round"/>
+      <rect x="${-w / 2}" y="${-h + 6}" width="${w}" height="${h}" rx="4.5" fill="#0F172A" stroke="#334155" stroke-width="2.2"/>
+      <rect x="${-w / 2 + 2.8}" y="${-h + 9.5}" width="${w - 5.6}" height="${h - 8.5}" rx="2.2" fill="#0284C7"/>
+      <line x1="${-w / 2 + 5.5}" y1="${-h + 16}" x2="${w / 2 - 5.5}" y2="${-h + 16}" stroke="#BAE6FD" stroke-width="2" stroke-linecap="round"/>
     `)
   }
   if (handProp === 'stopwatch') {
     return wrap(`
-      <rect x="-4" y="-36" width="8" height="5" rx="1.5" fill="#0F172A"/>
-      <circle cx="0" cy="-17" r="15" fill="#FFFFFF" stroke="#0F172A" stroke-width="3.2"/>
-      <line x1="0" y1="-17" x2="0" y2="-26" stroke="#0F172A" stroke-width="2.5" stroke-linecap="round"/>
-      <line x1="0" y1="-17" x2="7" y2="-14" stroke="#EF4444" stroke-width="2.5" stroke-linecap="round"/>
+      <rect x="-4" y="-33" width="8" height="4.2" rx="1.5" fill="#1E293B"/>
+      <circle cx="0" cy="-16" r="13.5" fill="#FFFFFF" stroke="#1E293B" stroke-width="2.5"/>
+      <line x1="0" y1="-16" x2="0" y2="-23.5" stroke="#1E293B" stroke-width="2" stroke-linecap="round"/>
+      <line x1="0" y1="-16" x2="6" y2="-13" stroke="#EF4444" stroke-width="2" stroke-linecap="round"/>
     `)
   }
   return ''
 }
 
-function getFacialDetailSvg(detail: string, hairColor: string): string {
+function getFacialDetailSvg(detail: string, uid: string, hairColor: string, is3d: boolean): string {
+  const airbrushBlush = `
+    <ellipse cx="-25" cy="-35" rx="13" ry="7.2" fill="url(#${uid}_blush)"/>
+    <ellipse cx="25" cy="-35" rx="13" ry="7.2" fill="url(#${uid}_blush)"/>
+  `
   if (detail === 'freckles') {
     return `
-      <ellipse cx="-28" cy="-42" rx="9" ry="4" fill="#FB7185" opacity="0.26"/>
-      <ellipse cx="28" cy="-42" rx="9" ry="4" fill="#FB7185" opacity="0.26"/>
-      <g fill="#C2410C" opacity="0.58">
-        <circle cx="-29" cy="-43" r="1.7"/><circle cx="-23" cy="-40" r="1.7"/><circle cx="-33" cy="-39" r="1.5"/>
-        <circle cx="29" cy="-43" r="1.7"/><circle cx="23" cy="-40" r="1.7"/><circle cx="33" cy="-39" r="1.5"/>
+      ${airbrushBlush}
+      <g fill="#B45309" opacity="0.48">
+        <circle cx="-26" cy="-36" r="1.4"/><circle cx="-20.5" cy="-33.5" r="1.3"/><circle cx="-30" cy="-33" r="1.2"/>
+        <circle cx="26" cy="-36" r="1.4"/><circle cx="20.5" cy="-33.5" r="1.3"/><circle cx="30" cy="-33" r="1.2"/>
       </g>
     `
   }
   if (detail === 'beard') {
-    return `<path d="M -36 -34 Q 0 -1 36 -34 Q 28 -11 0 -7 Q -28 -11 -36 -34 Z" fill="${hairColor}" opacity="0.86"/>`
+    return `<path d="M -33 -28 Q 0 -1 33 -28 Q 25 -9 0 -6 Q -25 -9 -33 -28 Z" fill="${hairColor}" opacity="0.82"/>`
   }
   if (detail === 'mustache') {
-    return `<path d="M -18 -33 Q -9 -40 0 -35 Q 9 -40 18 -33 Q 9 -30 0 -33 Q -9 -30 -18 -33 Z" fill="${hairColor}"/>`
+    return `<path d="M -15 -28 Q -7 -33 0 -30 Q 7 -33 15 -28 Q 7 -25.5 0 -28 Q -7 -25.5 -15 -28 Z" fill="${hairColor}"/>`
   }
-  if (detail === 'none') return ''
-  // Soft anime cheek blush + cute blush slash lines
+  if (detail === 'none') {
+    return `
+      <ellipse cx="-25" cy="-35" rx="10" ry="5.2" fill="url(#${uid}_blush)" opacity="${is3d ? '0.65' : '0.38'}"/>
+      <ellipse cx="25" cy="-35" rx="10" ry="5.2" fill="url(#${uid}_blush)" opacity="${is3d ? '0.65' : '0.38'}"/>
+    `
+  }
   return `
-    <ellipse cx="-29" cy="-42" rx="10" ry="4.8" fill="#FB7185" opacity="0.38"/>
-    <ellipse cx="29" cy="-42" rx="10" ry="4.8" fill="#FB7185" opacity="0.38"/>
-    <line x1="-32" y1="-40" x2="-28" y2="-44" stroke="#F43F5E" stroke-width="1.6" opacity="0.45" stroke-linecap="round"/>
-    <line x1="-27" y1="-40" x2="-23" y2="-44" stroke="#F43F5E" stroke-width="1.6" opacity="0.45" stroke-linecap="round"/>
-    <line x1="25" y1="-40" x2="29" y2="-44" stroke="#F43F5E" stroke-width="1.6" opacity="0.45" stroke-linecap="round"/>
-    <line x1="30" y1="-40" x2="34" y2="-44" stroke="#F43F5E" stroke-width="1.6" opacity="0.45" stroke-linecap="round"/>
+    ${airbrushBlush}
+    ${!is3d ? `
+      <line x1="-27.5" y1="-34.2" x2="-24.8" y2="-37" stroke="#FB7185" stroke-width="1.4" opacity="0.52" stroke-linecap="round"/>
+      <line x1="-23.5" y1="-34.2" x2="-20.8" y2="-37" stroke="#FB7185" stroke-width="1.4" opacity="0.52" stroke-linecap="round"/>
+      <line x1="21.5" y1="-34.2" x2="24.2" y2="-37" stroke="#FB7185" stroke-width="1.4" opacity="0.52" stroke-linecap="round"/>
+      <line x1="25.5" y1="-34.2" x2="28.2" y2="-37" stroke="#FB7185" stroke-width="1.4" opacity="0.52" stroke-linecap="round"/>
+    ` : ''}
   `
 }
 
-function getHairBackSvg(style: string, uid: string, hairColor: string): string {
-  const deep = shadeHex(hairColor, -32)
+/**
+ * Multi-Strand Back Hair Silhouette + Deep Neck Depth Bed (`束感` / Layered Locks).
+ * Even short/bob hairstyles have a clean dark under-nape shadow bed behind the neck & ears.
+ */
+function getHairBackSvg(
+  style: string,
+  uid: string,
+  hairColor: string,
+  hairStroke: string,
+  swayDeg: number,
+  is3d: boolean,
+): string {
+  const deep = shadeHex(hairColor, -44)
+  const midDeep = shadeHex(hairColor, -26)
+  const sw = is3d ? '0' : '2.3'
+  const aoAttr = is3d ? `filter="url(#${uid}_ao)"` : ''
+
   if (style === 'long') {
     return `
-      <path d="M -56 -72 C -70 -18 -68 46 -50 86 C -34 74 -24 68 0 72 C 24 68 34 74 50 86 C 68 46 70 -18 56 -72 Z" fill="url(#${uid}_hair)" stroke="#0F172A" stroke-width="3.8" stroke-linejoin="round"/>
-      <path d="M -42 -20 Q 0 58 42 -20 L 36 68 Q 0 56 -36 68 Z" fill="${deep}" opacity="0.42"/>
+      <g transform="rotate(${(swayDeg * 0.9).toFixed(2)} 0 -66)" ${aoAttr}>
+        <!-- Multi-tipped flowing waist-length locks (Left, Center, Right tapered strands) -->
+        <path d="M -54 -74 C -70 -18 -72 44 -58 94 C -48 80 -42 64 -38 88 C -24 72 -14 78 0 96 C 14 78 24 72 38 88 C 42 64 48 80 58 94 C 72 44 70 -18 54 -74 Z" fill="url(#${uid}_hair)" stroke="${hairStroke}" stroke-width="${sw}" stroke-linejoin="round"/>
+        <!-- Inner neck depth shadow -->
+        <path d="M -40 -26 C -42 22 -34 62 -22 76 Q 0 64 22 76 C 34 62 42 22 40 -26 Z" fill="${deep}" opacity="0.52"/>
+      </g>
     `
   }
   if (style === 'wavy_lob' || style === 'bob') {
+    const botY = style === 'wavy_lob' ? 30 : 18
     return `
-      <path d="M -55 -68 C -64 -26 -60 8 -44 22 L 44 22 C 60 8 64 -26 55 -68 Z" fill="${deep}" stroke="#0F172A" stroke-width="3.6"/>
+      <g transform="rotate(${(swayDeg * 0.65).toFixed(2)} 0 -64)" ${aoAttr}>
+        <!-- Inward-curling layered bob cradling neck & shoulders -->
+        <path d="M -53 -72 C -65 -26 -62 ${botY - 12} -44 ${botY} C -34 ${botY - 6} -24 ${botY + 3} 0 ${botY + 2} C 24 ${botY + 3} 34 ${botY - 6} 44 ${botY} C 62 ${botY - 12} 65 -26 53 -72 Z" fill="${midDeep}" stroke="${hairStroke}" stroke-width="${sw}" stroke-linejoin="round"/>
+        <path d="M -36 -28 L -30 ${botY - 2} Q 0 ${botY - 8} 30 ${botY - 2} L 36 -28 Z" fill="${deep}" opacity="0.55"/>
+      </g>
     `
   }
   if (style === 'twintails') {
     return `
-      <path d="M -48 -88 C -88 -82 -96 -14 -74 44 C -58 32 -52 2 -44 -52 Z" fill="url(#${uid}_hair)" stroke="#0F172A" stroke-width="3.6" stroke-linejoin="round"/>
-      <path d="M 48 -88 C 88 -82 96 -14 74 44 C 58 32 52 2 44 -52 Z" fill="url(#${uid}_hair)" stroke="#0F172A" stroke-width="3.6" stroke-linejoin="round"/>
+      <g ${aoAttr}>
+        <!-- Nape under-hair bed -->
+        <path d="M -46 -68 C -48 -30 -40 -6 -28 2 L 28 2 C 40 -6 48 -30 46 -68 Z" fill="${deep}" stroke="${hairStroke}" stroke-width="${sw}"/>
+        <!-- Left flowing multi-strand twin-tail -->
+        <g transform="rotate(${(swayDeg * 1.25).toFixed(2)} -45 -86)">
+          <path d="M -43 -90 C -84 -88 -102 -28 -84 44 C -74 28 -68 18 -64 48 C -48 26 -46 -12 -39 -56 Z" fill="url(#${uid}_hair)" stroke="${hairStroke}" stroke-width="${sw}" stroke-linejoin="round"/>
+          <circle cx="-45" cy="-86" r="6.2" fill="${shadeHex(hairColor, 40)}" stroke="${hairStroke}" stroke-width="${is3d ? '0' : '1.6'}"/>
+        </g>
+        <!-- Right flowing multi-strand twin-tail -->
+        <g transform="rotate(${(swayDeg * 1.25).toFixed(2)} 45 -86)">
+          <path d="M 43 -90 C 84 -88 102 -28 84 44 C 74 28 68 18 64 48 C 48 26 46 -12 39 -56 Z" fill="url(#${uid}_hair)" stroke="${hairStroke}" stroke-width="${sw}" stroke-linejoin="round"/>
+          <circle cx="45" cy="-86" r="6.2" fill="${shadeHex(hairColor, 40)}" stroke="${hairStroke}" stroke-width="${is3d ? '0' : '1.6'}"/>
+        </g>
+      </g>
     `
   }
   if (style === 'ponytail') {
     return `
-      <path d="M 40 -94 C 88 -90 98 -24 76 24 C 60 8 54 -28 38 -64 Z" fill="url(#${uid}_hair)" stroke="#0F172A" stroke-width="3.8" stroke-linejoin="round"/>
+      <g ${aoAttr}>
+        <path d="M -45 -68 C -47 -32 -39 -8 -26 0 L 26 0 C 39 -8 47 -32 45 -68 Z" fill="${deep}" stroke="${hairStroke}" stroke-width="${sw}"/>
+        <g transform="rotate(${(swayDeg * 1.3).toFixed(2)} 36 -92)">
+          <path d="M 34 -96 C 84 -96 104 -32 82 34 C 72 16 66 8 62 30 C 48 10 46 -28 33 -66 Z" fill="url(#${uid}_hair)" stroke="${hairStroke}" stroke-width="${sw}" stroke-linejoin="round"/>
+        </g>
+      </g>
     `
   }
-  return ''
+  // Short / Spiky / Parted Sensei still get clean nape hair behind the ears & neck!
+  return `
+    <path d="M -45 -66 C -48 -38 -42 -16 -30 -6 L 30 -6 C 42 -16 48 -38 45 -66 Z" fill="${deep}" stroke="${hairStroke}" stroke-width="${sw}" ${aoAttr}/>
+  `
 }
 
-function getHairFrontSvg(style: string, uid: string, hairColor: string): string {
+/**
+ * Multi-Strand Front Hair v4 (`束感 / Taba-kan` + Cheek-Framing Side Locks + Ahoge + Angel Ring):
+ * - Separates hair into overlapping V-tapered locks instead of a single scalloped helmet!
+ * - Frames eyebrows gracefully without covering them, and tucks outer ears behind temple locks.
+ */
+function getHairFrontSvg(
+  style: string,
+  uid: string,
+  hairColor: string,
+  hairStroke: string,
+  swayDeg: number,
+  rimColor: string,
+  is3d: boolean,
+): string {
   if (style === 'none') return ''
-  const spec = shadeHex(hairColor, 76)
-  const angelRing = `<path d="M -32 -96 Q -4 -108 28 -96 Q 6 -101 -32 -96 Z" fill="${spec}" opacity="0.52"/>`
+  const spec = shadeHex(hairColor, is3d ? 92 : 78)
+  const rootDark = shadeHex(hairColor, -45)
+  const sw = is3d ? '0' : '2.2'
+  const swFine = is3d ? '0' : '1.7'
+  const aoAttr = is3d ? `filter="url(#${uid}_ao)"` : ''
+
+  // Anime Zig-Zag Angel Ring (2D) vs Smooth Studio Softbox Anisotropic Sheen (3D)
+  const angelRing = is3d
+    ? `
+      <path d="M -36 -98 C -16 -112 16 -112 36 -98 C 16 -104 -16 -104 -36 -98 Z" fill="${spec}" opacity="0.52" filter="url(#${uid}_softglow)"/>
+      <ellipse cx="-14" cy="-106" rx="11" ry="3.2" transform="rotate(-12 -14 -106)" fill="#FFFFFF" opacity="0.38" filter="url(#${uid}_softglow)"/>
+    `
+    : `
+      <path d="M -35 -95 L -24 -103 L -18 -96 L -4 -106 L 3 -98 L 18 -105 L 24 -97 L 35 -95 Q 16 -99 2 -93 L -4 -100 L -16 -92 L -23 -98 Z" fill="${spec}" opacity="0.62"/>
+      <circle cx="-28" cy="-98" r="1.9" fill="#FFFFFF" opacity="0.72"/>
+      <circle cx="27" cy="-98" r="1.7" fill="#FFFFFF" opacity="0.68"/>
+      <path d="M -43 -104 A 48 44 0 0 1 36 -118" fill="none" stroke="${rimColor}" stroke-width="1.8" opacity="0.44" stroke-linecap="round"/>
+    `
+
+  // Bouncy spring-delayed Ahoge (アホ毛) antenna strand on crown
+  const ahoge = (offsetX = 2, height = 18) => `
+    <g transform="rotate(${(swayDeg * 1.45).toFixed(2)} ${offsetX} -128)">
+      <path d="M ${offsetX - 3} -127 C ${offsetX - 8} ${-127 - height} ${offsetX + 12} ${-131 - height} ${offsetX + 16} ${-118 - height * 0.45} C ${offsetX + 9} ${-124 - height * 0.65} ${offsetX + 1} -124 ${offsetX + 2} -127 Z" fill="url(#${uid}_hair_strand)" stroke="${hairStroke}" stroke-width="${swFine}" stroke-linejoin="round"/>
+    </g>
+  `
+
+  // Layered cheek-framing temple locks (`姫カット` / side wisps) that naturally tuck the ears
+  const cheekLocks = (lenY: number, flare = 6) => `
+    <g transform="rotate(${(swayDeg * 0.85).toFixed(2)} -44 -74)" ${aoAttr}>
+      <path d="M -51 -80 C ${-57 - flare * 0.4} -44 ${-54 - flare * 0.3} ${lenY - 16} -39 ${lenY + 6} C -35 ${lenY - 12} -37 -32 -39 -68 Z" fill="url(#${uid}_hair_strand)" stroke="${hairStroke}" stroke-width="${sw}" stroke-linejoin="round"/>
+      ${!is3d ? `<path d="M -46 -58 C -48 -30 -46 ${lenY - 18} -41 ${lenY - 4}" fill="none" stroke="${rootDark}" stroke-width="1.2" opacity="0.45" stroke-linecap="round"/>` : ''}
+    </g>
+    <g transform="rotate(${(swayDeg * 0.85).toFixed(2)} 44 -74)" ${aoAttr}>
+      <path d="M 51 -80 C ${57 + flare * 0.4} -44 ${54 + flare * 0.3} ${lenY - 16} 39 ${lenY + 6} C 35 ${lenY - 12} 37 -32 39 -68 Z" fill="url(#${uid}_hair_strand)" stroke="${hairStroke}" stroke-width="${sw}" stroke-linejoin="round"/>
+      ${!is3d ? `<path d="M 46 -58 C 48 -30 46 ${lenY - 18} 41 ${lenY - 4}" fill="none" stroke="${rootDark}" stroke-width="1.2" opacity="0.45" stroke-linecap="round"/>` : ''}
+    </g>
+  `
+
+  // Multi-strand feathered feminine/VTuber bangs (5 distinct V-tapered locks framing brows cleanly!)
+  const featheredAnimeBangs = `
+    <g ${aoAttr}>
+      <!-- Voluminous Crown Dome with subtle center part -->
+      <path d="M -52 -72 C -57 -115 -31 -132 -2 -131 L 0 -127 L 2 -131 C 31 -132 57 -115 52 -72 C 45 -84 39 -75 35 -71 C 30 -88 23 -86 17 -74 C 12 -90 6 -86 1 -68 C -5 -86 -12 -90 -17 -74 C -23 -86 -30 -88 -35 -71 C -39 -75 -45 -84 -52 -72 Z" fill="url(#${uid}_hair)" stroke="${hairStroke}" stroke-width="${sw}" stroke-linejoin="round"/>
+      <!-- Overlapping Center & Side Tapered Accent Locks (束感) -->
+      <path d="M -26 -108 C -29 -92 -25 -79 -17 -73 C -15 -84 -15 -96 -17 -108" fill="url(#${uid}_hair_strand)" stroke="${hairStroke}" stroke-width="${swFine}" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M 26 -108 C 29 -92 25 -79 17 -73 C 15 -84 15 -96 17 -108" fill="url(#${uid}_hair_strand)" stroke="${hairStroke}" stroke-width="${swFine}" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M -7 -112 C -7 -94 -4 -78 0 -67 C 4 -78 7 -94 7 -112" fill="url(#${uid}_hair_strand)" stroke="${hairStroke}" stroke-width="${swFine}" stroke-linecap="round" stroke-linejoin="round"/>
+      <!-- Crown Parting Depth Crease -->
+      <path d="M 0 -128 L 0 -114" stroke="${rootDark}" stroke-width="2" opacity="0.55" stroke-linecap="round"/>
+    </g>
+  `
 
   if (style === 'long' || style === 'twintails') {
     return `
-      <!-- Side hair framing cheeks -->
-      <path d="M -52 -74 C -58 -36 -54 8 -40 34 C -36 10 -38 -28 -40 -62 Z" fill="url(#${uid}_hair)" stroke="#0F172A" stroke-width="3.4"/>
-      <path d="M 52 -74 C 58 -36 54 8 40 34 C 36 10 38 -28 40 -62 Z" fill="url(#${uid}_hair)" stroke="#0F172A" stroke-width="3.4"/>
-      <!-- Voluminous Crown & Layered Anime Bangs -->
-      <path d="M -54 -68 C -58 -114 -28 -132 0 -132 C 28 -132 58 -114 54 -68 C 40 -82 32 -66 22 -64 C 14 -82 6 -66 -2 -63 C -12 -82 -20 -65 -30 -66 C -38 -80 -46 -74 -54 -68 Z" fill="url(#${uid}_hair)" stroke="#0F172A" stroke-width="3.6" stroke-linejoin="round"/>
+      ${cheekLocks(34, 7)}
+      ${featheredAnimeBangs}
+      ${ahoge(1, 19)}
       ${angelRing}
     `
   }
-  if (style === 'bob' || style === 'wavy_lob') {
+  if (style === 'bob' || style === 'wavy_lob' || style === 'ponytail') {
     return `
-      <path d="M -53 -68 C -60 -28 -54 4 -38 14 C -37 -16 -39 -44 -41 -64 Z" fill="url(#${uid}_hair)" stroke="#0F172A" stroke-width="3.4"/>
-      <path d="M 53 -68 C 60 -28 54 4 38 14 C 37 -16 39 -44 41 -64 Z" fill="url(#${uid}_hair)" stroke="#0F172A" stroke-width="3.4"/>
-      <path d="M -54 -66 C -58 -114 -28 -130 0 -130 C 28 -130 58 -114 54 -66 C 36 -84 22 -66 10 -65 C 2 -82 -8 -66 -18 -65 C -30 -82 -42 -74 -54 -66 Z" fill="url(#${uid}_hair)" stroke="#0F172A" stroke-width="3.6" stroke-linejoin="round"/>
-      ${angelRing}
-    `
-  }
-  if (style === 'spiky') {
-    return `
-      <path d="M -52 -64 L -64 -96 L -42 -94 L -32 -130 L -10 -108 L 8 -136 L 24 -108 L 46 -126 L 44 -94 L 64 -92 L 50 -62 C 34 -80 20 -68 10 -66 C 0 -82 -12 -66 -24 -68 C -36 -80 -44 -70 -52 -64 Z" fill="url(#${uid}_hair)" stroke="#0F172A" stroke-width="3.6" stroke-linejoin="round"/>
+      ${cheekLocks(style === 'wavy_lob' ? 22 : 12, 5)}
+      ${featheredAnimeBangs}
+      ${ahoge(-2, 16)}
       ${angelRing}
     `
   }
   if (style === 'parted_sensei') {
+    // Refined 7:3 swept intellectual bangs (opens left forehead, sweeps graceful layered strands right)
     return `
-      <path d="M -50 -64 C -56 -110 -28 -128 2 -128 C 32 -128 56 -110 50 -64 C 42 -84 26 -90 12 -74 C 4 -92 -16 -86 -28 -68 C -38 -82 -45 -74 -50 -64 Z" fill="url(#${uid}_hair)" stroke="#0F172A" stroke-width="3.5" stroke-linejoin="round"/>
+      ${cheekLocks(-16, 2)}
+      <g ${aoAttr}>
+        <path d="M -49 -70 C -54 -113 -28 -130 2 -130 C 31 -130 54 -113 49 -70 C 42 -84 35 -75 29 -72 C 21 -88 12 -86 3 -73 C -6 -92 -17 -96 -25 -82 C -32 -91 -40 -82 -49 -70 Z" fill="url(#${uid}_hair)" stroke="${hairStroke}" stroke-width="${sw}" stroke-linejoin="round"/>
+        <path d="M -18 -115 C -10 -97 2 -81 14 -72 C 9 -88 2 -102 -6 -115" fill="url(#${uid}_hair_strand)" stroke="${hairStroke}" stroke-width="${swFine}" stroke-linejoin="round"/>
+        <path d="M -18 -127 L -14 -112" stroke="${rootDark}" stroke-width="2" opacity="0.55" stroke-linecap="round"/>
+      </g>
+      ${ahoge(-12, 13)}
       ${angelRing}
     `
   }
-  // short / ponytail sleek layered bangs
+  if (style === 'spiky') {
+    // Modern airy textured anime male hair (Shinkai / modern VTuber male — zero cartoon jagged crown!)
+    return `
+      ${cheekLocks(-14, 3)}
+      <g ${aoAttr}>
+        <path d="M -49 -68 C -56 -96 -52 -115 -35 -124 L -39 -132 L -24 -128 C -12 -136 6 -137 18 -130 L 29 -136 L 27 -125 C 44 -118 55 -98 49 -68 C 41 -83 34 -76 27 -73 C 20 -89 13 -85 5 -72 C -2 -89 -9 -85 -16 -73 C -24 -88 -32 -84 -39 -73 C -43 -78 -46 -74 -49 -68 Z" fill="url(#${uid}_hair)" stroke="${hairStroke}" stroke-width="${sw}" stroke-linejoin="round"/>
+        <path d="M -12 -114 C -10 -95 -5 -80 2 -71 C 5 -85 4 -100 0 -114" fill="url(#${uid}_hair_strand)" stroke="${hairStroke}" stroke-width="${swFine}" stroke-linejoin="round"/>
+        <path d="M 15 -112 C 19 -96 22 -82 26 -73" fill="none" stroke="${hairStroke}" stroke-width="${swFine}" stroke-linecap="round"/>
+      </g>
+      ${angelRing}
+    `
+  }
+  // 'short' clean modern layered unisex cut
   return `
-    <path d="M -51 -65 C -56 -112 -28 -129 0 -129 C 28 -129 56 -112 51 -65 C 38 -82 26 -68 14 -67 C 4 -84 -6 -68 -18 -67 C -30 -82 -42 -74 -51 -65 Z" fill="url(#${uid}_hair)" stroke="#0F172A" stroke-width="3.6" stroke-linejoin="round"/>
+    ${cheekLocks(-10, 2)}
+    <g ${aoAttr}>
+      <path d="M -50 -70 C -55 -114 -29 -130 0 -130 C 29 -130 55 -114 50 -70 C 42 -84 35 -76 28 -74 C 21 -89 13 -86 5 -74 C -2 -90 -10 -86 -17 -74 C -25 -88 -34 -84 -41 -73 C -45 -78 -47 -74 -50 -70 Z" fill="url(#${uid}_hair)" stroke="${hairStroke}" stroke-width="${sw}" stroke-linejoin="round"/>
+      <path d="M -9 -110 C -8 -94 -4 -80 1 -72 C 5 -82 6 -96 5 -110" fill="url(#${uid}_hair_strand)" stroke="${hairStroke}" stroke-width="${swFine}" stroke-linejoin="round"/>
+    </g>
+    ${ahoge(0, 14)}
     ${angelRing}
   `
 }
 
+/**
+ * Sculpted Tapered Eyebrows (delicate filled crescent paths, never blunt sticks!).
+ */
 function getBrowsSvg(emotion: Emotion, hairColor: string, lift = 0): string {
-  const stroke = shadeHex(hairColor, -20)
-  const yBase = -75 - lift
+  const fill = shadeHex(hairColor, -32)
+  const y = -68.5 - lift
   if (emotion === 'angry') {
     return `
-      <path d="M -30 ${yBase - 3} L -10 ${yBase + 5}" stroke="${stroke}" stroke-width="3.6" stroke-linecap="round"/>
-      <path d="M 30 ${yBase - 3} L 10 ${yBase + 5}" stroke="${stroke}" stroke-width="3.6" stroke-linecap="round"/>
+      <path d="M -31 ${y - 3.5} Q -20 ${y + 0.5} -10 ${y + 4.2} Q -20 ${y + 2.5} -31 ${y - 1.2} Z" fill="${fill}"/>
+      <path d="M 31 ${y - 3.5} Q 20 ${y + 0.5} 10 ${y + 4.2} Q 20 ${y + 2.5} 31 ${y - 1.2} Z" fill="${fill}"/>
     `
   }
   if (emotion === 'worried') {
     return `
-      <path d="M -30 ${yBase + 4} Q -20 ${yBase + 1} -10 ${yBase - 3}" fill="none" stroke="${stroke}" stroke-width="3.4" stroke-linecap="round"/>
-      <path d="M 30 ${yBase + 4} Q 20 ${yBase + 1} 10 ${yBase - 3}" fill="none" stroke="${stroke}" stroke-width="3.4" stroke-linecap="round"/>
+      <path d="M -31 ${y + 3.5} Q -20 ${y + 0.8} -10 ${y - 3.2} Q -20 ${y - 1.2} -31 ${y + 1.5} Z" fill="${fill}"/>
+      <path d="M 31 ${y + 3.5} Q 20 ${y + 0.8} 10 ${y - 3.2} Q 20 ${y - 1.2} 31 ${y + 1.5} Z" fill="${fill}"/>
     `
   }
   if (emotion === 'surprised') {
     return `
-      <path d="M -29 ${yBase - 4} Q -19 ${yBase - 11} -9 ${yBase - 4}" fill="none" stroke="${stroke}" stroke-width="3.4" stroke-linecap="round"/>
-      <path d="M 9 ${yBase - 4} Q 19 ${yBase - 11} 29 ${yBase - 4}" fill="none" stroke="${stroke}" stroke-width="3.4" stroke-linecap="round"/>
+      <path d="M -30 ${y - 3} Q -20 ${y - 10} -10 ${y - 3} Q -20 ${y - 7.2} -30 ${y - 1.2} Z" fill="${fill}"/>
+      <path d="M 10 ${y - 3} Q 20 ${y - 10} 30 ${y - 3} Q 20 ${y - 7.2} 10 ${y - 1.2} Z" fill="${fill}"/>
     `
   }
   if (emotion === 'serious' || emotion === 'thinking') {
     return `
-      <line x1="-29" y1="${yBase}" x2="-9" y2="${yBase + 2}" stroke="${stroke}" stroke-width="3.4" stroke-linecap="round"/>
-      <path d="M 9 ${yBase} Q 19 ${yBase - 4} 29 ${yBase}" fill="none" stroke="${stroke}" stroke-width="3.4" stroke-linecap="round"/>
+      <path d="M -30 ${y - 0.5} L -10 ${y + 1.5} L -10 ${y + 3.3} L -30 ${y + 1.2} Z" fill="${fill}"/>
+      <path d="M 10 ${y} Q 20 ${y - 4.2} 30 ${y} Q 20 ${y - 1.8} 10 ${y + 1.8} Z" fill="${fill}"/>
     `
   }
+  const hLift = emotion === 'happy' ? -2.0 : 0
   return `
-    <path d="M -29 ${yBase + 1} Q -19 ${yBase - 4} -9 ${yBase + 1}" fill="none" stroke="${stroke}" stroke-width="3.2" stroke-linecap="round"/>
-    <path d="M 9 ${yBase + 1} Q 19 ${yBase - 4} 29 ${yBase + 1}" fill="none" stroke="${stroke}" stroke-width="3.2" stroke-linecap="round"/>
+    <path d="M -30.5 ${y + 1.2 + hLift} Q -20 ${y - 5.0 + hLift} -10 ${y + 0.8 + hLift} Q -20 ${y - 2.4 + hLift} -30.5 ${y + 2.6 + hLift} Z" fill="${fill}"/>
+    <path d="M 10 ${y + 0.8 + hLift} Q 20 ${y - 5.0 + hLift} 30.5 ${y + 1.2 + hLift} Q 20 ${y - 2.4 + hLift} 10 ${y + 2.6 + hLift} Z" fill="${fill}"/>
   `
 }
 
-function getProEyesSvg(
+/**
+ * Golden-Ratio Anime (2D) & Acrylic Dome (3D) Eyes v4 at `cy = -48.5`:
+ * - Sculpted variable-thickness filled upper eyelash crescent with winged outer flick
+ * - Multi-ring jewel iris (2D) OR curved studio softbox glass reflection (3D)
+ */
+function getEyesV4Svg(
   uid: string,
   emotion: Emotion,
-  blink: boolean,
+  eyeOpenness: number,
   eyeColor: string,
   hairColor: string,
   style: 'anime' | 'round' = 'anime',
   browLift = 0,
+  gazeX = 0,
+  gazeY = 0,
+  joyClosedSmile = false,
+  is3d = false,
 ): string {
-  const brows = getBrowsSvg(emotion, hairColor, browLift)
-  if (blink) {
+  const lashColor = is3d ? '#1F1629' : '#24152B'
+  const glowColor = shadeHex(eyeColor, 92)
+  const limbalColor = shadeHex(eyeColor, -68)
+  const eyeCy = -48.5
+
+  if (joyClosedSmile) {
     return `
-      ${brows}
-      <path d="M -28 -55 Q -18 -49 -8 -55" fill="none" stroke="#0F172A" stroke-width="4.2" stroke-linecap="round"/>
-      <line x1="-29" y1="-55" x2="-32" y2="-58" stroke="#0F172A" stroke-width="2.6" stroke-linecap="round"/>
-      <path d="M 8 -55 Q 18 -49 28 -55" fill="none" stroke="#0F172A" stroke-width="4.2" stroke-linecap="round"/>
-      <line x1="29" y1="-55" x2="32" y2="-58" stroke="#0F172A" stroke-width="2.6" stroke-linecap="round"/>
-    `
-  }
-  if (emotion === 'happy') {
-    return `
-      ${brows}
-      <path d="M -28 -53 Q -18 -66 -8 -53" fill="none" stroke="#0F172A" stroke-width="4.6" stroke-linecap="round"/>
-      <path d="M 8 -53 Q 18 -66 28 -53" fill="none" stroke="#0F172A" stroke-width="4.6" stroke-linecap="round"/>
-    `
-  }
-  if (style === 'round') {
-    return `
-      ${brows}
-      <ellipse cx="-18" cy="-55" rx="7" ry="8.5" fill="#0F172A"/>
-      <ellipse cx="-18" cy="-54" rx="5" ry="6" fill="${eyeColor}"/>
-      <circle cx="-20" cy="-58" r="2.4" fill="#FFFFFF"/>
-      <ellipse cx="18" cy="-55" rx="7" ry="8.5" fill="#0F172A"/>
-      <ellipse cx="18" cy="-54" rx="5" ry="6" fill="${eyeColor}"/>
-      <circle cx="16" cy="-58" r="2.4" fill="#FFFFFF"/>
+      <path d="M -31 ${eyeCy + 2} Q -20.5 ${eyeCy - 9.5} -10 ${eyeCy + 2}" fill="none" stroke="${lashColor}" stroke-width="3.6" stroke-linecap="round"/>
+      <path d="M 10 ${eyeCy + 2} Q 20.5 ${eyeCy - 9.5} 31 ${eyeCy + 2}" fill="none" stroke="${lashColor}" stroke-width="3.6" stroke-linecap="round"/>
     `
   }
 
-  const eyeScaleY = emotion === 'surprised' ? 1.12 : 1.0
-  const renderSingleAnimeEye = (cx: number, isLeft: boolean) => {
-    const wing = isLeft ? -3 : 3
+  if (eyeOpenness <= 0.12) {
     return `
-      <g transform="translate(${cx}, -55) scale(1, ${eyeScaleY.toFixed(2)})">
-        <!-- Double eyelid crease -->
-        <path d="M -9 -13 Q 0 -16 9 -13" fill="none" stroke="#64748B" stroke-width="1.5" stroke-linecap="round" opacity="0.65"/>
-        <!-- White Sclera -->
-        <ellipse cx="0" cy="0" rx="10.5" ry="11.2" fill="#FFFFFF"/>
-        <path d="M -10 -4 Q 0 -9 10 -4 L 10 -11 L -10 -11 Z" fill="#CBD5E1" opacity="0.45"/>
-        <!-- Layered Jewel Iris -->
-        <ellipse cx="0" cy="0.8" rx="7.6" ry="9.4" fill="url(#${uid}_iris)"/>
-        <!-- Pupil -->
-        <ellipse cx="0" cy="0.5" rx="3.8" ry="4.8" fill="#090D1A"/>
-        <!-- Lower luminous rim -->
-        <path d="M -4.5 5.5 Q 0 8.5 4.5 5.5" fill="none" stroke="#FFFFFF" stroke-width="1.8" opacity="0.65" stroke-linecap="round"/>
-        <!-- Dual Specular Highlights -->
-        <circle cx="-3.4" cy="-3.6" r="3.1" fill="#FFFFFF"/>
-        <circle cx="3.2" cy="3.8" r="1.6" fill="#FFFFFF"/>
-        <!-- Crisp Curved Upper Eyelash Arch -->
-        <path d="M ${-11 + (isLeft ? -1 : 0)} -2 Q 0 -13.5 ${11 + (isLeft ? 0 : 1)} -2" fill="none" stroke="#0F172A" stroke-width="4.2" stroke-linecap="round"/>
-        <line x1="${isLeft ? -10.5 : 10.5}" y1="-3" x2="${isLeft ? -10.5 + wing : 10.5 + wing}" y2="-6" stroke="#0F172A" stroke-width="2.8" stroke-linecap="round"/>
-        <!-- Subtle lower lash -->
-        <path d="M -5 10.5 Q 0 11.8 5 10.5" fill="none" stroke="#334155" stroke-width="1.6" stroke-linecap="round"/>
+      <path d="M -31 ${eyeCy + 1.5} Q -20.5 ${eyeCy + 6.8} -10 ${eyeCy + 1.5}" fill="none" stroke="${lashColor}" stroke-width="3.3" stroke-linecap="round"/>
+      <path d="M 10 ${eyeCy + 1.5} Q 20.5 ${eyeCy + 6.8} 31 ${eyeCy + 1.5}" fill="none" stroke="${lashColor}" stroke-width="3.3" stroke-linecap="round"/>
+    `
+  }
+
+  if (style === 'round') {
+    const ry = (8.8 * eyeOpenness).toFixed(2)
+    return `
+      <ellipse cx="${(-20 + gazeX * 0.6).toFixed(1)}" cy="${eyeCy}" rx="7.5" ry="${ry}" fill="${lashColor}"/>
+      <ellipse cx="${(-20 + gazeX * 0.8).toFixed(1)}" cy="${eyeCy + 0.8}" rx="5.4" ry="${(6.4 * eyeOpenness).toFixed(2)}" fill="url(#${uid}_iris)"/>
+      <circle cx="${(-22.2 + gazeX * 0.8).toFixed(1)}" cy="${eyeCy - 2.6}" r="2.6" fill="#FFFFFF"/>
+      <ellipse cx="${(20 + gazeX * 0.6).toFixed(1)}" cy="${eyeCy}" rx="7.5" ry="${ry}" fill="${lashColor}"/>
+      <ellipse cx="${(20 + gazeX * 0.8).toFixed(1)}" cy="${eyeCy + 0.8}" rx="5.4" ry="${(6.4 * eyeOpenness).toFixed(2)}" fill="url(#${uid}_iris)"/>
+      <circle cx="${(17.8 + gazeX * 0.8).toFixed(1)}" cy="${eyeCy - 2.6}" r="2.6" fill="#FFFFFF"/>
+    `
+  }
+
+  const surpriseBoost = emotion === 'surprised' ? 1.10 : 1.0
+  const effOpen = Math.min(1.10, eyeOpenness * surpriseBoost)
+  const topPeak = -13.8 * effOpen + 3.2 * (1 - effOpen)
+  const topEdge = -2.6 * effOpen + 2.4 * (1 - effOpen)
+  const botPeak = emotion === 'happy' ? 7.2 : 11.4
+  const botEdge = emotion === 'happy' ? 4.4 : 5.6
+
+  const renderSingleEye = (cx: number, isLeft: boolean) => {
+    const clipId = `${uid}_eyec_${isLeft ? 'L' : 'R'}`
+    const wDir = isLeft ? -1 : 1
+    const lidPath = `M -12 ${topEdge.toFixed(2)} Q 0 ${topPeak.toFixed(2)} 12 ${topEdge.toFixed(2)} L 11.2 ${botEdge.toFixed(2)} Q 0 ${botPeak.toFixed(2)} -11.2 ${botEdge.toFixed(2)} Z`
+
+    // Sculpted filled crescent upper lash (thicker toward outer arch, tapering cleanly inward)
+    const lashOuterTop = topPeak - 2.9
+    const lashPath = `
+      M ${(-11.8 * wDir).toFixed(1)} ${(topEdge + 0.6).toFixed(2)}
+      Q 0 ${topPeak.toFixed(2)} ${(12.0 * wDir).toFixed(1)} ${(topEdge + 0.4).toFixed(2)}
+      L ${(14.6 * wDir).toFixed(1)} ${(topEdge - 3.0).toFixed(2)}
+      Q ${(12.4 * wDir).toFixed(1)} ${(topEdge - 2.1).toFixed(2)} ${(10.8 * wDir).toFixed(1)} ${(topEdge - 1.8).toFixed(2)}
+      Q ${(1.5 * wDir).toFixed(1)} ${lashOuterTop.toFixed(2)} ${(-11.8 * wDir).toFixed(1)} ${(topEdge - 0.6).toFixed(2)}
+      Z
+    `
+
+    return `
+      <g transform="translate(${cx}, ${eyeCy})">
+        <clipPath id="${clipId}">
+          <path d="${lidPath}"/>
+        </clipPath>
+
+        <!-- Double-eyelid fold / 3D orbital crease -->
+        <path d="M -9.2 ${(topPeak * 0.78 - 3.2).toFixed(2)} Q 0 ${(topPeak * 0.86 - 4.4).toFixed(2)} 9.2 ${(topPeak * 0.78 - 3.2).toFixed(2)}" fill="none" stroke="${is3d ? '#573B35' : '#855E57'}" stroke-width="${is3d ? '1.8' : '1.25'}" stroke-linecap="round" opacity="${(0.56 * eyeOpenness).toFixed(2)}"/>
+
+        <g clip-path="url(#${clipId})">
+          <rect x="-14" y="-15" width="28" height="30" fill="${is3d ? '#F8FAFC' : '#FFFFFF'}"/>
+          <!-- Upper-lid cast shadow across sclera & top of iris -->
+          <path d="M -14 -15 L 14 -15 L 14 ${(topEdge + 2.8).toFixed(2)} Q 0 ${(topPeak + 6.8).toFixed(2)} -14 ${(topEdge + 2.8).toFixed(2)} Z" fill="${is3d ? '#94A3B8' : '#CBD5E1'}" opacity="${is3d ? '0.46' : '0.54'}"/>
+
+          <!-- Jewel Iris / 3D Acrylic Eye Dome -->
+          <g transform="translate(${gazeX.toFixed(2)}, ${gazeY.toFixed(2)})">
+            <ellipse cx="0" cy="0.8" rx="8.4" ry="9.8" fill="${limbalColor}"/>
+            <ellipse cx="0" cy="1.0" rx="7.5" ry="8.9" fill="url(#${uid}_iris)"/>
+            <path d="M -5.2 4.6 Q 0 9.2 5.2 4.6 Q 0 7.0 -5.2 4.6 Z" fill="${glowColor}" opacity="0.82"/>
+            <ellipse cx="0" cy="0.7" rx="3.5" ry="4.4" fill="#090D1A"/>
+            <circle cx="0" cy="2.8" r="1.5" fill="${glowColor}" opacity="0.58"/>
+            ${is3d ? `
+              <!-- 3D Curved Studio Softbox Window Reflection + Rim Specular -->
+              <path d="M -5.4 -4.6 C -3.5 -6.8 0.2 -6.6 1.2 -4.2 C -1.2 -3.4 -3.6 -2.6 -5.4 -4.6 Z" fill="#FFFFFF" opacity="0.96"/>
+              <circle cx="3.6" cy="3.8" r="1.75" fill="#FFFFFF" opacity="0.92"/>
+              <path d="M -5.8 2.8 A 6.8 7.5 0 0 0 5.4 3.4" fill="none" stroke="#FFFFFF" stroke-width="1.1" opacity="0.36" stroke-linecap="round"/>
+            ` : `
+              <!-- Crisp Dual Anime Starlight Catchlights -->
+              <ellipse cx="-3.4" cy="-3.5" rx="3.1" ry="2.5" transform="rotate(-16 -3.4 -3.5)" fill="#FFFFFF"/>
+              <circle cx="3.5" cy="3.8" r="1.6" fill="#FFFFFF" opacity="0.95"/>
+              <circle cx="3.8" cy="-3.4" r="0.95" fill="#FFFFFF" opacity="0.85"/>
+            `}
+          </g>
+        </g>
+
+        <!-- Sculpted Tapered Upper Eyelash & Lower Lash Hint -->
+        <path d="${lashPath}" fill="${lashColor}"/>
+        <path d="M -5.6 ${(botPeak * 0.83).toFixed(2)} Q 0 ${(botPeak * 0.95).toFixed(2)} 5.6 ${(botPeak * 0.83).toFixed(2)}" fill="none" stroke="#6E4642" stroke-width="${emotion === 'happy' ? '2.0' : '1.3'}" stroke-linecap="round" opacity="0.78"/>
       </g>
     `
   }
 
-  return `${brows}${renderSingleAnimeEye(-19, true)}${renderSingleAnimeEye(19, false)}`
+  // Note: Brows are rendered separately OVER bangs at subtle anime translucency so expressions are 100% readable!
+  void hairColor
+  void browLift
+  return `${renderSingleEye(-20.5, true)}${renderSingleEye(20.5, false)}`
 }
 
-function getExpressiveMouthSvg(emotion: Emotion, openR: number, isMascot = false): string {
-  if (openR < 0.08) {
+/**
+ * Refined Golden-Ratio Mouth & 6-Viseme Japanese A-I-U-E-O Lip-Sync at `y = -21.5`.
+ */
+function getVisemeMouthV4Svg(
+  uid: string,
+  emotion: Emotion,
+  viseme: VisemeShape,
+  smoothAmp: number,
+  isMascot = false,
+  is3d = false,
+): string {
+  const lipLine = is3d ? '#6D2E32' : '#5C2626'
+  const lipGloss = '#FDA4AF'
+  const baseY = -21.5
+
+  if (viseme === 'closed') {
     if (isMascot) {
-      return `<path d="M -10 -28 Q -5 -22 0 -27 Q 5 -22 10 -28" fill="none" stroke="#0F172A" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>`
+      return `<path d="M -9 ${baseY - 1.5} Q -4.5 ${baseY + 4} 0 ${baseY - 0.5} Q 4.5 ${baseY + 4} 9 ${baseY - 1.5}" fill="none" stroke="${lipLine}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>`
     }
     if (emotion === 'worried') {
-      return `<path d="M -8 -23 Q 0 -28 8 -23" fill="none" stroke="#1E293B" stroke-width="3" stroke-linecap="round"/>`
+      return `<path d="M -7 ${baseY + 2} Q 0 ${baseY - 2} 7 ${baseY + 2}" fill="none" stroke="${lipLine}" stroke-width="2.1" stroke-linecap="round"/>`
+    }
+    if (emotion === 'thinking') {
+      return `<path d="M -6.5 ${baseY + 0.5} Q -2 ${baseY - 1.5} 1.5 ${baseY + 0.8} Q 4.5 ${baseY + 2.2} 7 ${baseY - 0.5}" fill="none" stroke="${lipLine}" stroke-width="2.1" stroke-linecap="round"/>`
     }
     if (emotion === 'angry' || emotion === 'serious') {
-      return `<line x1="-8" y1="-25" x2="8" y2="-24" stroke="#1E293B" stroke-width="3" stroke-linecap="round"/>`
+      return `<path d="M -7 ${baseY + 0.4} Q 0 ${baseY - 0.8} 7 ${baseY + 0.6}" fill="none" stroke="${lipLine}" stroke-width="2.1" stroke-linecap="round"/>`
     }
-    if (emotion === 'surprised') {
-      return `<ellipse cx="0" cy="-25" rx="5" ry="6" fill="#4C0519" stroke="#0F172A" stroke-width="2.5"/>`
+    if (emotion === 'happy') {
+      return `
+        <path d="M -8.6 ${baseY - 1.2} Q 0 ${baseY + 4.8} 8.6 ${baseY - 1.2}" fill="none" stroke="${lipLine}" stroke-width="2.2" stroke-linecap="round"/>
+        <ellipse cx="0" cy="${baseY + 3.4}" rx="3.6" ry="1.2" fill="${lipGloss}" opacity="${is3d ? '0.62' : '0.42'}"/>
+      `
     }
-    // Refined warm anime smile
-    return `<path d="M -8.5 -26 Q 0 -20 8.5 -26" fill="none" stroke="#1E293B" stroke-width="3" stroke-linecap="round"/>`
+    // Warm, approachable anime broken-line smile (2D) or sculpted 3D lip smile (3D)
+    return is3d
+      ? `
+        <path d="M -7.6 ${baseY - 0.6} Q 0 ${baseY + 3.2} 7.6 ${baseY - 0.6}" fill="none" stroke="${lipLine}" stroke-width="2.2" stroke-linecap="round"/>
+        <ellipse cx="0" cy="${baseY + 2.5}" rx="3.8" ry="1.3" fill="${lipGloss}" opacity="0.58"/>
+      `
+      : `
+        <path d="M -7.6 ${baseY - 0.6} Q -2.2 ${baseY + 2.4} -0.7 ${baseY + 2.1} M 0.8 ${baseY + 2.1} Q 2.3 ${baseY + 2.4} 7.6 ${baseY - 0.6}" fill="none" stroke="${lipLine}" stroke-width="2.1" stroke-linecap="round"/>
+        <ellipse cx="0" cy="${baseY + 3.0}" rx="3.2" ry="1.0" fill="${lipGloss}" opacity="0.40"/>
+      `
   }
 
-  const w = 6.5 + openR * 6.5
-  const h = 5 + openR * 12.5
-  const topY = isMascot ? -29 : -28
+  const boost = 0.82 + smoothAmp * 0.34
+  if (viseme === 'U') {
+    const rx = (3.8 * boost).toFixed(1)
+    const ry = (4.4 * boost).toFixed(1)
+    return `
+      <ellipse cx="0" cy="${baseY + 0.5}" rx="${rx}" ry="${ry}" fill="url(#${uid}_oral)" stroke="${lipLine}" stroke-width="1.9"/>
+      <ellipse cx="0" cy="${baseY + 2.2}" rx="${(2.1 * boost).toFixed(1)}" ry="1.3" fill="#FB7185"/>
+    `
+  }
+
+  if (viseme === 'O') {
+    const rx = (5.6 * boost).toFixed(1)
+    const ry = (7.2 * boost).toFixed(1)
+    return `
+      <ellipse cx="0" cy="${baseY + 1.5}" rx="${rx}" ry="${ry}" fill="url(#${uid}_oral)" stroke="${lipLine}" stroke-width="2.0"/>
+      <path d="M -3.5 ${(baseY - 3.8).toFixed(1)} Q 0 ${(baseY - 3.0).toFixed(1)} 3.5 ${(baseY - 3.8).toFixed(1)}" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round"/>
+      <ellipse cx="0" cy="${(baseY + 5.2).toFixed(1)}" rx="${(3.5 * boost).toFixed(1)}" ry="2.2" fill="#FB7185"/>
+    `
+  }
+
+  if (viseme === 'I') {
+    const w = 8.8 * boost
+    const h = 5.6 * boost
+    const topY = baseY - 2.0
+    const botY = topY + h
+    return `
+      <g>
+        <path d="M ${(-w).toFixed(1)} ${topY.toFixed(1)} Q 0 ${(topY - 0.8).toFixed(1)} ${w.toFixed(1)} ${topY.toFixed(1)} Q ${(w * 0.86).toFixed(1)} ${botY.toFixed(1)} 0 ${(botY + 0.7).toFixed(1)} Q ${(-w * 0.86).toFixed(1)} ${botY.toFixed(1)} ${(-w).toFixed(1)} ${topY.toFixed(1)} Z" fill="url(#${uid}_oral)" stroke="${lipLine}" stroke-width="1.9"/>
+        <path d="M ${(-w * 0.76).toFixed(1)} ${(topY + 0.7).toFixed(1)} L ${(w * 0.76).toFixed(1)} ${(topY + 0.7).toFixed(1)} L ${(w * 0.66).toFixed(1)} ${(topY + 2.9).toFixed(1)} L ${(-w * 0.66).toFixed(1)} ${(topY + 2.9).toFixed(1)} Z" fill="#FFFFFF"/>
+        <ellipse cx="0" cy="${(botY - 0.8).toFixed(1)}" rx="${(w * 0.5).toFixed(1)}" ry="1.5" fill="#FB7185"/>
+      </g>
+    `
+  }
+
+  const isWideA = viseme === 'A'
+  const w = (isWideA ? 8.4 : 7.4) * boost
+  const h = (isWideA ? 10.4 : 7.6) * boost
+  const topY = isMascot ? baseY - 2.8 : baseY - 2.2
   const botY = topY + h
-  const tongueTop = botY - h * 0.46
+  const clipM = `${uid}_mclip_${viseme}`
+
   return `
     <g>
-      <path d="M ${(-w).toFixed(1)} ${topY} Q 0 ${(topY - 1.5).toFixed(1)} ${w.toFixed(1)} ${topY} C ${(w * 0.95).toFixed(1)} ${botY.toFixed(1)} ${(-w * 0.95).toFixed(1)} ${botY.toFixed(1)} ${(-w).toFixed(1)} ${topY} Z" fill="#4C0519" stroke="#0F172A" stroke-width="2.6" stroke-linejoin="round"/>
-      <path d="M ${(-w * 0.66).toFixed(1)} ${(botY - 1.4).toFixed(1)} Q 0 ${tongueTop.toFixed(1)} ${(w * 0.66).toFixed(1)} ${(botY - 1.4).toFixed(1)} Q 0 ${(botY + 0.5).toFixed(1)} ${(-w * 0.66).toFixed(1)} ${(botY - 1.4).toFixed(1)} Z" fill="#FB7185"/>
-      <line x1="${(-w * 0.68).toFixed(1)}" y1="${(topY + 1.2).toFixed(1)}" x2="${(w * 0.68).toFixed(1)}" y2="${(topY + 1.2).toFixed(1)}" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/>
+      <clipPath id="${clipM}">
+        <path d="M ${(-w).toFixed(1)} ${topY.toFixed(1)} Q 0 ${(topY - 1.1).toFixed(1)} ${w.toFixed(1)} ${topY.toFixed(1)} C ${(w * 0.94).toFixed(1)} ${botY.toFixed(1)} ${(-w * 0.94).toFixed(1)} ${botY.toFixed(1)} ${(-w).toFixed(1)} ${topY.toFixed(1)} Z"/>
+      </clipPath>
+      <g clip-path="url(#${clipM})">
+        <rect x="${(-w - 2).toFixed(1)}" y="${(topY - 2).toFixed(1)}" width="${(w * 2 + 4).toFixed(1)}" height="${(h + 5).toFixed(1)}" fill="url(#${uid}_oral)"/>
+        <rect x="${(-w * 0.70).toFixed(1)}" y="${(topY - 0.5).toFixed(1)}" width="${(w * 1.40).toFixed(1)}" height="2.9" rx="1.2" fill="#FFFFFF"/>
+        <ellipse cx="0" cy="${(botY + 0.4).toFixed(1)}" rx="${(w * 0.66).toFixed(1)}" ry="${(h * 0.48).toFixed(1)}" fill="#FB7185"/>
+      </g>
+      <path d="M ${(-w - 0.3).toFixed(1)} ${topY.toFixed(1)} Q 0 ${(topY - 1.2).toFixed(1)} ${(w + 0.3).toFixed(1)} ${topY.toFixed(1)}" fill="none" stroke="${lipLine}" stroke-width="2.1" stroke-linecap="round"/>
+      <path d="M ${(-w * 0.82).toFixed(1)} ${(topY + 2).toFixed(1)} C ${(-w * 0.80).toFixed(1)} ${botY.toFixed(1)} ${(w * 0.80).toFixed(1)} ${botY.toFixed(1)} ${(w * 0.82).toFixed(1)} ${(topY + 2).toFixed(1)}" fill="none" stroke="${lipLine}" stroke-width="1.35" opacity="0.68" stroke-linecap="round"/>
     </g>
   `
 }
@@ -498,83 +981,210 @@ function getAccessorySvg(acc: string, accent: string, hairColor: string): string
   const parts: string[] = []
   if (acc === 'glasses') {
     parts.push(
-      '<rect x="-32" y="-66" width="25" height="20" rx="8" fill="rgba(255,255,255,0.18)" stroke="#0F172A" stroke-width="3"/>',
-      '<rect x="7" y="-66" width="25" height="20" rx="8" fill="rgba(255,255,255,0.18)" stroke="#0F172A" stroke-width="3"/>',
-      '<path d="M -7 -57 Q 0 -60 7 -57" fill="none" stroke="#0F172A" stroke-width="2.8"/>',
-      '<line x1="-27" y1="-62" x2="-21" y2="-64" stroke="#FFFFFF" stroke-width="2" opacity="0.7" stroke-linecap="round"/>',
-      '<line x1="12" y1="-62" x2="18" y2="-64" stroke="#FFFFFF" stroke-width="2" opacity="0.7" stroke-linecap="round"/>',
+      '<rect x="-34.5" y="-59.5" width="26.5" height="20" rx="8.5" fill="rgba(255,255,255,0.15)" stroke="#1E293B" stroke-width="2.3"/>',
+      '<rect x="8" y="-59.5" width="26.5" height="20" rx="8.5" fill="rgba(255,255,255,0.15)" stroke="#1E293B" stroke-width="2.3"/>',
+      '<path d="M -8 -50.5 Q 0 -53.5 8 -50.5" fill="none" stroke="#1E293B" stroke-width="2.1"/>',
+      '<line x1="-29" y1="-55.5" x2="-22" y2="-57.5" stroke="#FFFFFF" stroke-width="1.6" opacity="0.72" stroke-linecap="round"/>',
+      '<line x1="13" y1="-55.5" x2="20" y2="-57.5" stroke="#FFFFFF" stroke-width="1.6" opacity="0.72" stroke-linecap="round"/>',
     )
   }
   if (acc === 'headphones') {
     parts.push(
-      `<path d="M -55 -62 A 55 58 0 0 1 55 -62" fill="none" stroke="#0F172A" stroke-width="8"/>`,
-      `<path d="M -52 -65 A 52 55 0 0 1 52 -65" fill="none" stroke="${accent}" stroke-width="2.5"/>`,
-      `<rect x="-64" y="-74" width="15" height="34" rx="7.5" fill="#1E293B" stroke="#0F172A" stroke-width="3"/>`,
-      `<circle cx="-56.5" cy="-57" r="4" fill="${accent}"/>`,
-      `<rect x="49" y="-74" width="15" height="34" rx="7.5" fill="#1E293B" stroke="#0F172A" stroke-width="3"/>`,
-      `<circle cx="56.5" cy="-57" r="4" fill="${accent}"/>`,
+      '<path d="M -54 -58 A 54 58 0 0 1 54 -58" fill="none" stroke="#1E293B" stroke-width="7"/>',
+      `<path d="M -51 -61 A 51 55 0 0 1 51 -61" fill="none" stroke="${accent}" stroke-width="2.2"/>`,
+      '<rect x="-62" y="-70" width="13" height="31" rx="6.5" fill="#1E293B" stroke="#0F172A" stroke-width="2.2"/>',
+      `<circle cx="-55.5" cy="-54.5" r="3.5" fill="${accent}"/>`,
+      '<rect x="49" y="-70" width="13" height="31" rx="6.5" fill="#1E293B" stroke="#0F172A" stroke-width="2.2"/>',
+      `<circle cx="55.5" cy="-54.5" r="3.5" fill="${accent}"/>`,
     )
   }
   if (acc === 'tie') {
-    parts.push(`<polygon points="0,4 -8,54 0,70 8,54" fill="${accent}" stroke="#0F172A" stroke-width="2.6"/>`)
+    parts.push(`<polygon points="0,4 -7,52 0,68 7,52" fill="${accent}" stroke="#1E293B" stroke-width="1.9"/>`)
   }
   if (acc === 'bowtie') {
     parts.push(
-      `<polygon points="-18,-1 0,9 -18,19" fill="${accent}" stroke="#0F172A" stroke-width="2.4" stroke-linejoin="round"/>`,
-      `<polygon points="18,-1 0,9 18,19" fill="${accent}" stroke="#0F172A" stroke-width="2.4" stroke-linejoin="round"/>`,
-      `<circle cx="0" cy="9" r="5.5" fill="${shadeHex(accent, 22)}" stroke="#0F172A" stroke-width="2.4"/>`,
+      `<polygon points="-16,-1 0,9 -16,19" fill="${accent}" stroke="#1E293B" stroke-width="1.9" stroke-linejoin="round"/>`,
+      `<polygon points="16,-1 0,9 16,19" fill="${accent}" stroke="#1E293B" stroke-width="1.9" stroke-linejoin="round"/>`,
+      `<circle cx="0" cy="9" r="5" fill="${shadeHex(accent, 22)}" stroke="#1E293B" stroke-width="1.8"/>`,
     )
   }
   if (acc === 'ribbon') {
     parts.push(
-      `<polygon points="28,-112 52,-125 46,-98" fill="${accent}" stroke="#0F172A" stroke-width="2.4" stroke-linejoin="round"/>`,
-      `<polygon points="28,-112 6,-126 12,-100" fill="${accent}" stroke="#0F172A" stroke-width="2.4" stroke-linejoin="round"/>`,
-      `<circle cx="28" cy="-112" r="5.5" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.2"/>`,
+      `<polygon points="28,-112 50,-124 45,-98" fill="${accent}" stroke="#334155" stroke-width="1.9" stroke-linejoin="round"/>`,
+      `<polygon points="28,-112 7,-125 13,-100" fill="${accent}" stroke="#334155" stroke-width="1.9" stroke-linejoin="round"/>`,
+      '<circle cx="28" cy="-112" r="4.8" fill="#FFFFFF" stroke="#334155" stroke-width="1.8"/>',
     )
   }
   if (acc === 'hat') {
     parts.push(
-      `<ellipse cx="0" cy="-121" rx="54" ry="9" fill="#1E293B" stroke="#0F172A" stroke-width="3"/>`,
-      `<path d="M -34 -122 L -27 -154 L 27 -154 L 34 -122 Z" fill="${hairColor}" stroke="#0F172A" stroke-width="3"/>`,
-      `<rect x="-31" y="-131" width="62" height="7" fill="${accent}"/>`,
+      '<ellipse cx="0" cy="-121" rx="53" ry="8.5" fill="#1E293B" stroke="#0F172A" stroke-width="2.3"/>',
+      `<path d="M -33 -122 L -26 -152 L 26 -152 L 33 -122 Z" fill="${hairColor}" stroke="#0F172A" stroke-width="2.3"/>`,
+      `<rect x="-30" y="-131" width="60" height="6.5" fill="${accent}"/>`,
     )
   }
   return parts.join('')
 }
 
-function renderArticulatedHandSvg(hx: number, hy: number, skinColor: string, openPalm = false): string {
-  if (openPalm) {
-    return `
-      <g transform="translate(${hx.toFixed(1)}, ${hy.toFixed(1)})">
-        <ellipse cx="0" cy="0" rx="10" ry="9" fill="${skinColor}" stroke="#0F172A" stroke-width="2.8"/>
-        <ellipse cx="-7" cy="-5" rx="3.8" ry="5.5" transform="rotate(-24 -7 -5)" fill="${skinColor}" stroke="#0F172A" stroke-width="2.4"/>
+/**
+ * Tailored Tapered Sleeve + Crisp White Shirt Cuff + Sculpted Gesturing Hand v4
+ * Replaces the uniform 20px sausage polyline with real tapered blazer/coat sleeves,
+ * white shirt cuffs, slender wrists, and expressive pointing/open/gripping hands!
+ */
+function renderTailoredArmSvg(opts: {
+  sx: number
+  sy: number
+  upperLen: number
+  foreLen: number
+  shoulderDeg: number
+  elbowDeg: number
+  sleeveColor: string
+  sleeveStroke: string
+  skinColor: string
+  skinStroke: string
+  handPose: 'point' | 'open' | 'rest'
+  is3d: boolean
+  uid: string
+  propSvgBuilder?: (wx: number, wy: number) => string
+}): string {
+  const rad1 = (opts.shoulderDeg * Math.PI) / 180
+  const dx1 = Math.sin(rad1)
+  const dy1 = Math.cos(rad1)
+  const nx1 = dy1
+  const ny1 = -dx1
+  const ex = opts.sx + dx1 * opts.upperLen
+  const ey = opts.sy + dy1 * opts.upperLen
+
+  const rad2 = ((opts.shoulderDeg + opts.elbowDeg) * Math.PI) / 180
+  const dx2 = Math.sin(rad2)
+  const dy2 = Math.cos(rad2)
+  const nx2 = dy2
+  const ny2 = -dx2
+  const wx = ex + dx2 * opts.foreLen
+  const wy = ey + dy2 * opts.foreLen
+
+  // Tapered widths: shoulder 9.8 -> elbow 8.0 -> cuff 6.4
+  const wS = 9.8
+  const wE = 8.0
+  const wW = 6.4
+
+  const upperPoly = [
+    `${(opts.sx + nx1 * wS).toFixed(1)},${(opts.sy + ny1 * wS).toFixed(1)}`,
+    `${(ex + nx1 * wE).toFixed(1)},${(ey + ny1 * wE).toFixed(1)}`,
+    `${(ex - nx1 * wE).toFixed(1)},${(ey - ny1 * wE).toFixed(1)}`,
+    `${(opts.sx - nx1 * wS).toFixed(1)},${(opts.sy - ny1 * wS).toFixed(1)}`,
+  ].join(' ')
+
+  const forePoly = [
+    `${(ex + nx2 * wE).toFixed(1)},${(ey + ny2 * wE).toFixed(1)}`,
+    `${(wx + nx2 * wW).toFixed(1)},${(wy + ny2 * wW).toFixed(1)}`,
+    `${(wx - nx2 * wW).toFixed(1)},${(wy - ny2 * wW).toFixed(1)}`,
+    `${(ex - nx2 * wE).toFixed(1)},${(ey - ny2 * wE).toFixed(1)}`,
+  ].join(' ')
+
+  const swSleeve = opts.is3d ? '0' : '2.2'
+  const swSkin = opts.is3d ? '0' : '2.0'
+  const aoAttr = opts.is3d ? `filter="url(#${opts.uid}_ao)"` : ''
+  const cuffDeg = -((opts.shoulderDeg + opts.elbowDeg))
+  const handX = wx + dx2 * 6.2
+  const handY = wy + dy2 * 6.2
+  const seamCoverX = opts.sx - Math.sign(opts.sx || 1) * 3.0
+  const propSvg = opts.propSvgBuilder ? opts.propSvgBuilder(handX, handY) : ''
+
+  let handShape = ''
+  if (opts.handPose === 'point' && !propSvg) {
+    // Expressive pointing presenter hand (extended index finger + folded fingers + thumb)
+    handShape = `
+      <g transform="translate(${handX.toFixed(1)}, ${handY.toFixed(1)}) rotate(${(cuffDeg + 180).toFixed(1)})">
+        <path d="M -5.8 -4.0 L -5.2 4.5 C -5.0 7.2 -2.8 7.5 -2.4 5.2 L -1.8 14.5 C -1.5 17.5 1.6 17.5 1.8 14.5 L 2.2 6.4 C 4.8 7.2 6.8 5.2 6.4 1.5 C 6.2 -2.2 4.2 -5.0 0 -5.2 C -3.4 -5.2 -5.4 -4.8 -5.8 -4.0 Z" fill="url(#${opts.uid}_skin)" stroke="${opts.skinStroke}" stroke-width="${swSkin}" stroke-linejoin="round"/>
+      </g>
+    `
+  } else if (opts.handPose === 'open' || opts.handPose === 'point') {
+    handShape = `
+      <g transform="translate(${handX.toFixed(1)}, ${handY.toFixed(1)}) rotate(${(cuffDeg + 180).toFixed(1)})">
+        <path d="M -6.4 -3.2 C -8.6 1.2 -6.8 6.8 -3.2 5.4 C -1.8 11.2 4.8 11.4 6.6 5.2 C 8.0 0.4 5.6 -4.6 0 -5.0 C -3.8 -5.0 -5.6 -4.4 -6.4 -3.2 Z" fill="url(#${opts.uid}_skin)" stroke="${opts.skinStroke}" stroke-width="${swSkin}" stroke-linejoin="round"/>
+      </g>
+      ${propSvg}
+      ${propSvg ? `
+        <g transform="translate(${handX.toFixed(1)}, ${handY.toFixed(1)}) rotate(${(cuffDeg + 180).toFixed(1)})">
+          <ellipse cx="-3.0" cy="1.5" rx="3.0" ry="4.2" transform="rotate(-16 -3.0 1.5)" fill="url(#${opts.uid}_skin)" stroke="${opts.skinStroke}" stroke-width="${opts.is3d ? '0' : '1.7'}"/>
+        </g>
+      ` : ''}
+    `
+  } else {
+    handShape = `
+      ${propSvg}
+      <g transform="translate(${handX.toFixed(1)}, ${handY.toFixed(1)}) rotate(${cuffDeg.toFixed(1)})">
+        <ellipse cx="0" cy="1" rx="6.2" ry="7.4" fill="url(#${opts.uid}_skin)" stroke="${opts.skinStroke}" stroke-width="${swSkin}"/>
       </g>
     `
   }
-  return `<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="9.5" fill="${skinColor}" stroke="#0F172A" stroke-width="2.8"/>`
+
+  return `
+    <g ${aoAttr}>
+      <!-- Tapered Upper Sleeve, Elbow Joint & Forearm Sleeve -->
+      <polygon points="${upperPoly}" fill="${opts.sleeveColor}" stroke="${opts.sleeveStroke}" stroke-width="${swSleeve}" stroke-linejoin="round"/>
+      <circle cx="${ex.toFixed(1)}" cy="${ey.toFixed(1)}" r="${(wE - 0.2).toFixed(1)}" fill="${opts.sleeveColor}"/>
+      <polygon points="${forePoly}" fill="${opts.sleeveColor}" stroke="${opts.sleeveStroke}" stroke-width="${swSleeve}" stroke-linejoin="round"/>
+      <!-- Seamless Shoulder Blend into Torso -->
+      <ellipse cx="${seamCoverX.toFixed(1)}" cy="${opts.sy.toFixed(1)}" rx="8.0" ry="10.2" fill="${opts.sleeveColor}"/>
+      <!-- Crisp White Inner Shirt Cuff -->
+      <g transform="translate(${wx.toFixed(1)}, ${wy.toFixed(1)}) rotate(${cuffDeg.toFixed(1)})">
+        <rect x="-6.2" y="-1.2" width="12.4" height="5.2" rx="2.2" fill="#FFFFFF" stroke="${opts.sleeveStroke}" stroke-width="${opts.is3d ? '0' : '1.6'}"/>
+      </g>
+      ${handShape}
+    </g>
+  `
+}
+
+/**
+ * 2-Bone Hip -> Knee -> Foot Rotational Leg IK (rock-solid 0° when standing/speaking).
+ */
+function renderTwoBoneLegsSvg(
+  hipPhaseRad: number,
+  isWalkingNow: boolean,
+  pantsColor: string,
+  is3d: boolean,
+): string {
+  const sw = is3d ? '0' : '2.3'
+  const renderLeg = (hipX: number, phaseOffset: number) => {
+    const s = isWalkingNow ? Math.sin(hipPhaseRad + phaseOffset) : 0
+    const hipDeg = isWalkingNow ? s * 22 : 0
+    const kneeDeg = isWalkingNow ? Math.max(0, -Math.cos(hipPhaseRad + phaseOffset)) * 24 : 0
+    return `
+      <g transform="translate(${hipX}, 116) rotate(${hipDeg.toFixed(1)})">
+        <rect x="-8.8" y="0" width="17.6" height="36" rx="7" fill="${pantsColor}" stroke="#0F172A" stroke-width="${sw}"/>
+        <g transform="translate(0, 32) rotate(${kneeDeg.toFixed(1)})">
+          <rect x="-8.2" y="0" width="16.4" height="36" rx="7" fill="${pantsColor}" stroke="#0F172A" stroke-width="${sw}"/>
+          <path d="M -10.5 32 Q 0 28 12.5 34 L 13.5 46 L -11.5 46 Z" fill="#1E293B" stroke="#0F172A" stroke-width="${sw}"/>
+          <line x1="-10.5" y1="44" x2="12.5" y2="44" stroke="#F8FAFC" stroke-width="2"/>
+        </g>
+      </g>
+    `
+  }
+  return `${renderLeg(-16, 0)}${renderLeg(16, Math.PI)}`
 }
 
 function renderAuraBadgeHtml(aura: CharacterAura, frame: number, fps: number, accent: string): string {
   if (!aura || aura === 'none') return ''
-  const bob = Math.sin((frame / Math.max(1, fps)) * 5) * 6
+  const bob = Math.sin((frame / Math.max(1, fps)) * 5) * 5
   const pop = easeOutBack(Math.min(1, frame / 10))
-  const wrapStyle = `position:absolute; top:-26px; right:-18px; z-index:8; pointer-events:none; transform:translateY(${bob.toFixed(1)}px) scale(${pop.toFixed(2)});`
+  const wrapStyle = `position:absolute; top:-18px; right:-12px; z-index:8; pointer-events:none; transform:translateY(${bob.toFixed(1)}px) scale(${pop.toFixed(2)});`
   if (aura === 'sweat') {
-    return `<div style="${wrapStyle}"><svg width="42" height="52" viewBox="0 0 42 52"><path d="M21 4 C21 4 36 24 36 34 A15 15 0 0 1 6 34 C6 24 21 4 21 4 Z" fill="#38BDF8" stroke="#0F172A" stroke-width="3"/><ellipse cx="16" cy="30" rx="3" ry="6" fill="#FFFFFF" opacity="0.7"/></svg></div>`
+    return `<div style="${wrapStyle}"><svg width="38" height="48" viewBox="0 0 42 52"><path d="M21 4 C21 4 36 24 36 34 A15 15 0 0 1 6 34 C6 24 21 4 21 4 Z" fill="#38BDF8" stroke="#1E293B" stroke-width="2.6"/><ellipse cx="16" cy="30" rx="3" ry="6" fill="#FFFFFF" opacity="0.75"/></svg></div>`
   }
   if (aura === 'bulb') {
-    return `<div style="${wrapStyle}"><svg width="48" height="52" viewBox="0 0 48 52"><circle cx="24" cy="22" r="14" fill="${accent}" stroke="#0F172A" stroke-width="3"/><rect x="18" y="36" width="12" height="8" rx="3" fill="#94A3B8" stroke="#0F172A" stroke-width="2.5"/><line x1="24" y1="2" x2="24" y2="6" stroke="${accent}" stroke-width="3"/><line x1="6" y1="22" x2="2" y2="22" stroke="${accent}" stroke-width="3"/><line x1="42" y1="22" x2="46" y2="22" stroke="${accent}" stroke-width="3"/></svg></div>`
+    return `<div style="${wrapStyle}"><svg width="44" height="48" viewBox="0 0 48 52"><circle cx="24" cy="22" r="14" fill="${accent}" stroke="#1E293B" stroke-width="2.6"/><rect x="18" y="36" width="12" height="8" rx="3" fill="#94A3B8" stroke="#1E293B" stroke-width="2.2"/><line x1="24" y1="2" x2="24" y2="6" stroke="${accent}" stroke-width="3"/><line x1="6" y1="22" x2="2" y2="22" stroke="${accent}" stroke-width="3"/><line x1="42" y1="22" x2="46" y2="22" stroke="${accent}" stroke-width="3"/></svg></div>`
   }
   if (aura === 'anger') {
-    return `<div style="${wrapStyle}"><svg width="46" height="46" viewBox="0 0 46 46"><path d="M14 6 L19 16 L9 18 M32 6 L27 16 L37 18 M14 40 L19 30 L9 28 M32 40 L27 30 L37 28" fill="none" stroke="#EF4444" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/></svg></div>`
+    return `<div style="${wrapStyle}"><svg width="42" height="42" viewBox="0 0 46 46"><path d="M14 6 L19 16 L9 18 M32 6 L27 16 L37 18 M14 40 L19 30 L9 28 M32 40 L27 30 L37 28" fill="none" stroke="#EF4444" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg></div>`
   }
   if (aura === 'sparkle') {
-    return `<div style="${wrapStyle}"><svg width="48" height="48" viewBox="0 0 48 48"><path d="M24 4 L28 19 L43 24 L28 29 L24 44 L20 29 L5 24 L20 19 Z" fill="${accent}" stroke="#0F172A" stroke-width="2.5"/></svg></div>`
+    return `<div style="${wrapStyle}"><svg width="44" height="44" viewBox="0 0 48 48"><path d="M24 4 L28 19 L43 24 L28 29 L24 44 L20 29 L5 24 L20 19 Z" fill="${accent}" stroke="#1E293B" stroke-width="2.2"/></svg></div>`
   }
   if (aura === 'heart') {
-    return `<div style="${wrapStyle}"><svg width="46" height="44" viewBox="0 0 46 44"><path d="M23 39 C23 39 5 27 5 15 A9 9 0 0 1 23 11 A9 9 0 0 1 41 15 C41 27 23 39 23 39 Z" fill="#FB7185" stroke="#0F172A" stroke-width="3"/></svg></div>`
+    return `<div style="${wrapStyle}"><svg width="42" height="40" viewBox="0 0 46 44"><path d="M23 39 C23 39 5 27 5 15 A9 9 0 0 1 23 11 A9 9 0 0 1 41 15 C41 27 23 39 23 39 Z" fill="#FB7185" stroke="#1E293B" stroke-width="2.4"/></svg></div>`
   }
-  return `<div style="${wrapStyle}"><svg width="44" height="50" viewBox="0 0 44 50"><circle cx="22" cy="25" r="19" fill="#0F172A" stroke="${accent}" stroke-width="3"/><text x="22" y="34" text-anchor="middle" fill="${accent}" font-size="28" font-weight="900">?</text></svg></div>`
+  return `<div style="${wrapStyle}"><svg width="40" height="46" viewBox="0 0 44 50"><circle cx="22" cy="25" r="18" fill="#0F172A" stroke="${accent}" stroke-width="2.6"/><text x="22" y="34" text-anchor="middle" fill="${accent}" font-size="26" font-weight="900">?</text></svg></div>`
 }
 
 export function renderAvatarHtml(
@@ -587,17 +1197,27 @@ export function renderAvatarHtml(
   mouthAmp: number,
   accent: string,
   durationFrames = 150,
+  speechText = '',
+  audioEnvelope?: number[],
+  phraseProgress = 0.5,
 ): string {
   const cfg = (ch.avatar_config ?? {}) as AvatarRenderConfig
   const effectiveRig = ch.rig_id === 'custom_avatar'
     ? (cfg.archetype || (ch.sprite_asset_id ? 'tachie_v1' : 'vtuber_anime'))
     : ch.rig_id
+  const renderStyle: CharacterRenderStyle = (ch.render_style ?? cfg.render_style) === '3d' ? '3d' : '2d'
+  const is3d = renderStyle === '3d'
 
-  const sec = frame / Math.max(1, fps)
-  const breathe = Math.sin(sec * Math.PI * 1.4) * 4.2
-  const bounce = isSpeaking ? Math.min(12, mouthAmp * 14) : 0
+  const safeFps = Math.max(15, fps)
+  const sec = frame / safeFps
+  const secLag = Math.max(0, sec - 0.17)
+  const smoothAmp = computeSmoothedSpeechAmp(mouthAmp, frame, audioEnvelope)
   const flip = ch.facing === 'left' ? -1 : 1
   const motion: Motion = ch.motion ?? 'idle'
+  const emotion: Emotion = ch.emotion ?? 'neutral'
+
+  const requestedFraming: CharacterFraming = ch.framing ?? cfg.framing ?? 'auto'
+  const isBust = requestedFraming === 'vtuber_bust'
 
   const enterType: CharacterEntrance = ch.enter_motion ?? 'none'
   const exitType: CharacterExit = ch.exit_motion ?? 'none'
@@ -606,32 +1226,35 @@ export function renderAvatarHtml(
   let enterScale = 1
   let opacity = 1
 
+  const walkEntranceFrames = 16
+  const isWalkingNow = !isBust && (motion === 'walk' || (enterType === 'walk_in' && frame < walkEntranceFrames))
+
   if (enterType !== 'none') {
-    const ep = Math.min(1, frame / 14)
+    const ep = Math.min(1, frame / walkEntranceFrames)
     const back = easeOutBack(ep)
     const cubic = easeOutCubic(ep)
     if (enterType === 'slide_left') {
-      enterTx = (1 - cubic) * -280
+      enterTx = (1 - cubic) * -220
       opacity = cubic
     } else if (enterType === 'slide_right') {
-      enterTx = (1 - cubic) * 280
+      enterTx = (1 - cubic) * 220
       opacity = cubic
     } else if (enterType === 'pop_bounce') {
-      enterScale = Math.max(0.15, back)
-      opacity = Math.min(1, ep * 1.6)
+      enterScale = 0.72 + 0.28 * back
+      opacity = Math.min(1, ep * 1.8)
     } else if (enterType === 'drop_in') {
-      enterTy = (1 - back) * -250
-      opacity = Math.min(1, ep * 1.5)
+      enterTy = isBust ? (1 - cubic) * 84 : (1 - cubic) * -140
+      opacity = Math.min(1, ep * 1.7)
     } else if (enterType === 'zoom_in') {
-      enterScale = 0.55 + 0.45 * cubic
+      enterScale = 0.75 + 0.25 * cubic
       opacity = cubic
     } else if (enterType === 'fade_rise') {
-      enterTy = (1 - cubic) * 76
+      enterTy = (1 - cubic) * 56
       opacity = cubic
     } else if (enterType === 'walk_in') {
-      enterTx = (1 - cubic) * -240 * flip
-      enterTy = -Math.abs(Math.sin(ep * Math.PI * 3)) * 14
-      opacity = Math.min(1, ep * 1.8)
+      enterTx = (1 - cubic) * -180 * flip
+      enterTy = ep < 1 && !isBust ? -Math.abs(Math.sin(ep * Math.PI * 2)) * 8 : 0
+      opacity = Math.min(1, ep * 2)
     }
   }
 
@@ -641,70 +1264,42 @@ export function renderAvatarHtml(
     if (exitType === 'fade_out') {
       opacity *= Math.max(0, 1 - xp)
     } else if (exitType === 'slide_left') {
-      enterTx -= xp * 280
+      enterTx -= xp * 220
       opacity *= Math.max(0, 1 - xp)
     } else if (exitType === 'slide_right') {
-      enterTx += xp * 280
+      enterTx += xp * 220
       opacity *= Math.max(0, 1 - xp)
     } else if (exitType === 'pop_out') {
-      enterScale *= Math.max(0.2, 1 - xp * 0.75)
+      enterScale *= Math.max(0.4, 1 - xp * 0.5)
       opacity *= Math.max(0, 1 - xp)
     }
   }
 
-  let motionTx = 0
-  let motionTy = 0
-  let motionRot = isSpeaking ? Math.sin(sec * 5.2) * (1.1 + mouthAmp * 2.2) : 0
-  let motionScale = 1
-  let armExtra = 0
-  const walkStride = motion === 'walk' || enterType === 'walk_in' ? Math.sin(sec * 8.5) * 14 : 0
+  let rootTx = 0
+  let rootTy = 0
   if (motion === 'walk') {
     const prog = frame / Math.max(1, durationFrames - 1)
-    motionTx += prog * (ch.travel || 0) * 420
-    motionTy += -Math.abs(Math.sin(sec * 8.5)) * 10
-  } else if (motion === 'nod') {
-    motionTy += Math.abs(Math.sin(sec * 5.5)) * 9
-    motionRot += Math.sin(sec * 5.5) * 3.2
-  } else if (motion === 'shake_head') {
-    motionTx += Math.sin(sec * 12) * 8
-    motionRot += Math.sin(sec * 12) * 3.8
+    rootTx += prog * (ch.travel || 0) * 400
+    rootTy += -Math.abs(Math.sin(sec * 7.5)) * 6
   } else if (motion === 'jump_cheer') {
-    motionTy += -Math.abs(Math.sin(sec * 6.5)) * 24
-    armExtra = -38
-  } else if (motion === 'point_board' || motion === 'point') {
-    motionRot += -2.8 * flip
-    armExtra = -32
-  } else if (motion === 'think_pose' || motion === 'think') {
-    motionRot += 5 * flip
-    motionTy += Math.sin(sec * 2.1) * 3
-  } else if (motion === 'shock_recoil' || motion === 'surprise') {
-    const shock = frame < 14 ? Math.sin(frame * 0.85) * (1 - frame / 14) : 0
-    motionTx += -18 * flip * Math.abs(shock)
-    motionScale = 1 + Math.abs(shock) * 0.1
-  } else if (motion === 'bow_jp') {
-    const bowCurve = Math.sin(Math.min(1, frame / Math.max(1, fps * 0.9)) * Math.PI)
-    motionRot += 15 * flip * bowCurve
-    motionTy += 12 * bowCurve
-  } else if (motion === 'angry_stomp') {
-    motionTy += -Math.abs(Math.sin(sec * 9)) * 10
-    motionTx += Math.sin(sec * 24) * 3
-    armExtra = -18
-  } else if (motion === 'wave') {
-    armExtra = Math.sin(sec * 9) * 28 - 22
+    rootTy += -Math.abs(Math.sin(sec * 5.2)) * 14
   }
 
-  const filter = dimmed
-    ? 'brightness(0.74) saturate(0.84)'
-    : 'drop-shadow(0 0 10px rgba(255,255,255,0.28)) drop-shadow(0 16px 28px rgba(0,0,0,0.44))'
+  // 3D Stylized mode adds a crisp bright rim-light drop-shadow + deep studio contact shadow!
+  const baseDrop = is3d
+    ? `drop-shadow(0 -2px 5px rgba(255,255,255,0.32)) drop-shadow(0 16px 30px rgba(2,6,23,0.56))`
+    : 'drop-shadow(0 14px 26px rgba(2,6,23,0.46))'
+  const filter = dimmed ? `brightness(0.76) saturate(0.88) ${baseDrop}` : baseDrop
+
   const baseScale = ch.scale || 1
-  const totalTx = enterTx + motionTx
-  const totalTy = breathe - bounce + enterTy + motionTy
-  const totalScaleX = baseScale * enterScale * motionScale * flip
-  const totalScaleY = baseScale * enterScale * motionScale
-  const totalRot = motionRot * flip
+  const totalTx = enterTx + rootTx
+  const totalTy = isBust ? Math.max(0, enterTy) : enterTy + rootTy
+  const bustCheerOffset = isBust && motion === 'jump_cheer' ? -Math.abs(Math.sin(sec * 5.2)) * 8 : 0
+  const totalScaleX = baseScale * enterScale * flip
+  const totalScaleY = baseScale * enterScale
   const outerStyle = [
     'position:relative',
-    `transform: translate(${totalTx.toFixed(1)}px, ${totalTy.toFixed(1)}px) rotate(${totalRot.toFixed(2)}deg) scale(${totalScaleX.toFixed(3)}, ${totalScaleY.toFixed(3)})`,
+    `transform: translate(${totalTx.toFixed(1)}px, ${totalTy.toFixed(1)}px) scale(${totalScaleX.toFixed(3)}, ${totalScaleY.toFixed(3)})`,
     'transform-origin: bottom center',
     `opacity: ${opacity.toFixed(3)}`,
     `filter: ${filter}`,
@@ -713,14 +1308,78 @@ export function renderAvatarHtml(
     'align-items:center',
   ].join('; ')
 
-  const blinkCycle = Math.max(12, Math.round(3.2 * fps))
-  const blink = (frame % blinkCycle) >= blinkCycle - 3
-  const openR = isSpeaking ? Math.max(0.14, mouthAmp) : 0
-  const emotion: Emotion = ch.emotion ?? 'neutral'
-  const armWave = Math.sin(sec * 5) * (isSpeaking ? 15 : 3.5) - armExtra
-  const auraHtml = renderAuraBadgeHtml(ch.aura ?? 'none', frame, fps, accent)
-  const browLift = isSpeaking ? mouthAmp * 2.5 : 0
+  // ---- Live2D-Lite 6-DOF Procedural Rig ----
+  const charSeed = hashNum(`${ch.id}_${ch.custom_character_id ?? ''}`)
+  const phaseOff = (charSeed % 100) * 0.06
+  const eyeOpenness = computeBlinkOpenness(frame, safeFps, charSeed)
+  const viseme = resolveJapaneseViseme(isSpeaking, smoothAmp, frame, safeFps, speechText, phraseProgress, emotion)
 
+  const chestBreathY = Math.sin(sec * 2.1 + phaseOff) * 1.8
+  const chestScaleY = 1 + Math.sin(sec * 2.1 + phaseOff) * 0.008
+  let torsoTiltDeg = Math.sin(sec * 1.1 + phaseOff) * 0.9
+  if (motion === 'bow_jp') {
+    torsoTiltDeg += 13 * Math.sin(Math.min(1, frame / Math.max(1, safeFps * 0.95)) * Math.PI)
+  } else if (motion === 'point_board' || motion === 'point') {
+    torsoTiltDeg += 1.5
+  }
+
+  const evalHeadTiltZ = (t: number) => {
+    let z = Math.sin(t * 1.65 + phaseOff) * 2.1 + Math.sin(t * 0.85) * 1.0
+    if (motion === 'think_pose' || motion === 'think') z += 4.2
+    else if (motion === 'shake_head') z += Math.sin(t * 9.5) * 4.5
+    else if (isSpeaking) z += Math.sin(t * 4.0 + phaseOff) * (1.1 + smoothAmp * 1.6)
+    return z
+  }
+  const headTiltZ = evalHeadTiltZ(sec)
+  const headTiltLag = evalHeadTiltZ(secLag)
+  const hairSwayDeg = Math.max(-6.5, Math.min(6.5, (headTiltLag - headTiltZ) * 1.8 + Math.sin(sec * 2.1 + phaseOff) * 1.3))
+
+  const headTurnX = Math.sin(sec * 1.25 + phaseOff) * (is3d ? 3.8 : 2.8) + (motion === 'point_board' ? 2.4 : 0)
+  const headNodY = (motion === 'nod' ? Math.abs(Math.sin(sec * 5.2)) * 5.2 : 0)
+    + (isSpeaking ? smoothAmp * 2.0 * Math.sin(sec * 6.2) : 0)
+
+  const gazeCycle = Math.sin(sec * 0.95 + phaseOff)
+  const gazeX = motion === 'point_board' || motion === 'point'
+    ? (gazeCycle > 0.15 ? 2.0 : 0.3)
+    : (gazeCycle > 0.65 ? 1.3 : gazeCycle < -0.7 ? -1.1 : 0)
+  const gazeY = motion === 'think_pose' ? -1.1 : 0
+  const browLift = (isSpeaking ? smoothAmp * 2.0 : 0) + (emotion === 'surprised' ? 2.8 : 0)
+  const joyClosedSmile = emotion === 'happy' && motion === 'jump_cheer' && Math.sin(sec * 5.2) > 0.35
+
+  const idleCadence = Math.sin(sec * 2.2 + phaseOff)
+  const speakCadence = Math.sin(sec * 4.5 + phaseOff) * (0.35 + smoothAmp * 0.65)
+  let rShoulderDeg = 26 + idleCadence * 3.5
+  let rElbowDeg = 42 + idleCadence * 5
+  let lShoulderDeg = -20 - idleCadence * 2.5
+  let lElbowDeg = -22 - idleCadence * 3
+  let rHandPose: 'point' | 'open' | 'rest' = 'open'
+
+  if (motion === 'point_board' || motion === 'point') {
+    rShoulderDeg = 66 + speakCadence * 8
+    rElbowDeg = 42 + speakCadence * 10
+    rHandPose = 'point'
+  } else if (motion === 'wave') {
+    rShoulderDeg = 112 + Math.sin(sec * 7.2) * 10
+    rElbowDeg = 34 + Math.sin(sec * 7.2) * 20
+    rHandPose = 'open'
+  } else if (motion === 'jump_cheer') {
+    rShoulderDeg = 126 + Math.sin(sec * 5.2) * 10
+    rElbowDeg = 22
+    lShoulderDeg = -126 - Math.sin(sec * 5.2) * 10
+    lElbowDeg = -22
+    rHandPose = 'open'
+  } else if (motion === 'think_pose' || motion === 'think') {
+    rShoulderDeg = 32
+    rElbowDeg = 108 + idleCadence * 3
+    rHandPose = 'point'
+  } else {
+    const speakLift = isSpeaking ? 13 + smoothAmp * 13 : 7
+    rShoulderDeg = 33 + speakLift * 0.6 + speakCadence * 6.5
+    rElbowDeg = 58 + speakLift * 0.7 + speakCadence * 10
+    rHandPose = 'open'
+  }
+
+  const auraHtml = renderAuraBadgeHtml(ch.aura ?? 'none', frame, safeFps, accent)
   const hairStyle = cfg.hair_style ?? (ch.accessory === 'hair' ? 'bob' : 'short')
   const hairColor = cfg.hair_color ?? '#1E3A8A'
   const skinColor = cfg.skin_color ?? '#FFE4D1'
@@ -728,44 +1387,50 @@ export function renderAvatarHtml(
   const outfitColor = cfg.outfit_color ?? '#2563EB'
   const charAccent = cfg.accent_color ?? accent
   const eyeColor = cfg.eye_color ?? '#2563EB'
-  // Default to rich layered anime eyes unless explicitly set to 'round'
   const eyeStyle: 'anime' | 'round' = cfg.eye_style === 'round' ? 'round' : 'anime'
   const facialDetail = cfg.facial_detail ?? (effectiveRig === 'sensei_scholar' || effectiveRig === 'business_flat' ? 'none' : 'blush')
   const accessory = cfg.accessory ?? (ch.accessory !== 'none' && ch.accessory !== 'hair' ? ch.accessory : 'none')
   const handProp = cfg.hand_prop ?? 'none'
   const species = cfg.species ?? 'cat'
 
-  const uid = `av_${hashId(`${ch.id}_${hairColor}_${outfitColor}_${eyeColor}_${charAccent}`)}`
-  const defsSvg = buildAvatarDefs(uid, skinColor, hairColor, outfitColor, eyeColor, charAccent)
-  const skinShadow = shadeHex(skinColor, -24)
+  // Delicate Iro-Tress (2D) vs Rimless Volumetric PBR (3D)
+  const skinStroke = is3d ? 'none' : '#5E2E27'
+  const hairStroke = is3d ? 'none' : shadeHex(hairColor, -56)
+  const outfitStroke = is3d ? 'none' : shadeHex(outfitColor, -58)
+  const skinShadow = shadeHex(skinColor, is3d ? -28 : -20)
   const sleeveLight = shadeHex(outfitColor, 14)
+
+  const uid = `av_${hashId(`${ch.id}_${renderStyle}_${frame % 2}_${hairColor}_${outfitColor}_${eyeColor}_${charAccent}`)}`
+  const defsSvg = buildAvatarDefs(uid, skinColor, hairColor, outfitColor, eyeColor, charAccent, is3d)
 
   // 0. AI CUSTOM MULTI-PART SVG RIG
   const svgParts = (cfg.custom_svg_parts ?? {}) as Record<string, string>
   if ((effectiveRig === 'ai_svg_rig' || svgParts.body) && svgParts.head) {
-    const eyesLayer = blink ? (svgParts.eyes_blink || '') : (svgParts.eyes_open || '')
-    const mouthLayer = isSpeaking && mouthAmp > 0.22 ? (svgParts.mouth_open || '') : (svgParts.mouth_closed || '')
-    const rightArmAngle = (isSpeaking || armExtra !== 0) ? -Math.max(4, Math.min(28, armWave * 0.6)) : 0
+    const eyesLayer = eyeOpenness < 0.2 ? (svgParts.eyes_blink || '') : (svgParts.eyes_open || '')
+    const mouthLayer = viseme !== 'closed' ? (svgParts.mouth_open || '') : (svgParts.mouth_closed || '')
+    const rightArmAngle = -(rShoulderDeg - 24) * 0.45
     return `
       <div style="${outerStyle}">
         ${auraHtml}
-        <svg width="280" height="390" viewBox="-130 -150 260 360" style="overflow:visible;">
-          <ellipse cx="0" cy="196" rx="70" ry="14" fill="rgba(0,0,0,0.22)"/>
-          <g>${svgParts.back || ''}</g>
-          <g transform="translate(0, ${(walkStride * 0.15).toFixed(1)})">${svgParts.arm_left || ''}</g>
-          <g>${svgParts.body || ''}</g>
-          <g transform="rotate(${rightArmAngle.toFixed(1)} 42 18)">${svgParts.arm_right || ''}${svgParts.prop || ''}</g>
-          <g transform="translate(0, ${(breathe * 0.25).toFixed(1)})">
-            ${svgParts.head || ''}
-            ${eyesLayer}
-            ${mouthLayer}
+        <svg width="${isBust ? 336 : 284}" height="${isBust ? 332 : 392}" viewBox="${isBust ? '-130 -152 260 256' : '-130 -152 260 360'}" style="overflow:visible;">
+          ${!isBust ? '<ellipse cx="0" cy="196" rx="70" ry="14" fill="rgba(0,0,0,0.22)"/>' : ''}
+          <g transform="translate(0, ${chestBreathY.toFixed(1)})">
+            <g transform="rotate(${hairSwayDeg.toFixed(2)} 0 -60)">${svgParts.back || ''}</g>
+            <g>${svgParts.arm_left || ''}</g>
+            <g>${svgParts.body || ''}</g>
+            <g transform="rotate(${rightArmAngle.toFixed(1)} 42 18)">${svgParts.arm_right || ''}${svgParts.prop || ''}</g>
+            <g transform="rotate(${headTiltZ.toFixed(2)} 0 -10) translate(${(headTurnX * 0.6).toFixed(1)}, ${headNodY.toFixed(1)})">
+              ${svgParts.head || ''}
+              ${eyesLayer}
+              ${mouthLayer}
+            </g>
           </g>
         </svg>
       </div>
     `
   }
 
-  // 1. LIVING 2.5D TACHIE PNG SPRITE (Multi-Expression Support)
+  // 1. LIVING 2.5D TACHIE PNG SPRITE
   const exprMap = ch.expression_sprites ?? cfg.expression_sprites ?? {}
   const exprUrl = exprMap[emotion] ? assetUrls[exprMap[emotion]] : undefined
   const baseUrl = exprUrl || (ch.sprite_asset_id ? assetUrls[ch.sprite_asset_id] : undefined)
@@ -773,300 +1438,331 @@ export function renderAvatarHtml(
     const blinkUrl = ch.blink_asset_id ? assetUrls[ch.blink_asset_id] : undefined
     const mouthUrl = ch.mouth_open_asset_id ? assetUrls[ch.mouth_open_asset_id] : undefined
     let chosenUrl = baseUrl
-    if (blink && blinkUrl) chosenUrl = blinkUrl
-    else if (isSpeaking && mouthAmp > 0.25 && mouthUrl) chosenUrl = mouthUrl
+    if (eyeOpenness < 0.2 && blinkUrl) chosenUrl = blinkUrl
+    else if (viseme !== 'closed' && mouthUrl) chosenUrl = mouthUrl
     return `
       <div style="${outerStyle}">
         ${auraHtml}
-        <img src="${escapeHtml(chosenUrl)}" style="max-height:560px; max-width:460px; object-fit:contain;" />
+        <img src="${esc(chosenUrl)}" style="max-height:540px; max-width:460px; object-fit:contain; transform:translateY(${chestBreathY.toFixed(1)}px) rotate(${(headTiltZ * 0.35).toFixed(2)}deg);" />
       </div>
     `
   }
 
-  // 2. VTUBER ANIME 2.5D / SENSEI SCHOLAR / UPGRADED ANIME CHIBI (Cel-Shaded Studio Presenter)
-  if (effectiveRig === 'vtuber_anime' || effectiveRig === 'sensei_scholar' || effectiveRig === 'anime_chibi') {
-    const isScholar = effectiveRig === 'sensei_scholar'
-    const isChibi = effectiveRig === 'anime_chibi'
-    const rHandX = isScholar ? 74 : 70
-    const rHandY = (isSpeaking || armExtra !== 0) ? 4 - armWave * 0.9 : 84
-    const lHandY = 86 - armWave * 0.2
-    const sleeveColor = (outfitStyle === 'lab_coat' || outfitStyle === 'labcoat') ? '#F8FAFC' : sleeveLight
+  // 2. HUMAN / VTUBER / SCHOLAR / CHIBI / EDITORIAL PRESENTER v4 (2D Anime & 3D Stylized)
+  if (
+    effectiveRig === 'vtuber_anime'
+    || effectiveRig === 'sensei_scholar'
+    || effectiveRig === 'anime_chibi'
+    || effectiveRig === 'business_flat'
+  ) {
+    const isScholar = effectiveRig === 'sensei_scholar' || effectiveRig === 'business_flat'
+    const sleeveColor = (outfitStyle === 'lab_coat' || outfitStyle === 'labcoat')
+      ? (is3d ? '#F1F5F9' : '#F8FAFC')
+      : sleeveLight
+    const sleeveStroke = is3d
+      ? 'none'
+      : ((outfitStyle === 'lab_coat' || outfitStyle === 'labcoat') ? '#64748B' : outfitStroke)
     const pantsColor = outfitStyle === 'seifuku' ? '#1E293B' : '#0F172A'
 
+    // Golden-Ratio Sculpted Anime V-Jawline with soft lower-cheek curve (`ぷにっと`)
     const facePath = isScholar
-      ? 'M -46 -70 C -47 -104 -27 -118 0 -118 C 27 -118 47 -104 46 -70 C 45 -34 27 -11 0 -5 C -27 -11 -45 -34 -46 -70 Z'
-      : 'M -49 -67 C -51 -100 -29 -115 0 -115 C 29 -115 51 -100 49 -67 C 48 -33 30 -12 0 -7 C -30 -12 -48 -33 -49 -67 Z'
+      ? 'M -44 -68 C -45 -102 -26 -116 0 -116 C 26 -116 45 -102 44 -68 C 44 -42 39 -26 26 -15 C 16 -8 6 -5.5 0 -5.5 C -6 -5.5 -16 -8 -26 -15 C -39 -26 -44 -42 -44 -68 Z'
+      : 'M -46 -65 C -47 -99 -27 -114 0 -114 C 27 -114 47 -99 46 -65 C 46 -40 42 -25 27 -15 C 16 -8.5 6 -6 0 -6 C -6 -6 -16 -8.5 -27 -15 C -42 -25 -46 -40 -46 -65 Z'
+
+    const svgW = isBust ? 356 : 304
+    const svgH = isBust ? 344 : 424
+    const vBox = isBust ? '-138 -160 276 266' : '-138 -160 276 372'
+    const bustClipId = `${uid}_bust_crop`
+    const browsSvg = getBrowsSvg(emotion, hairColor, browLift)
 
     return `
       <div style="${outerStyle}">
         ${auraHtml}
-        <svg width="${isChibi ? 292 : 308}" height="${isChibi ? 404 : 426}" viewBox="-135 -158 270 368" style="overflow:visible;">
+        <svg width="${svgW}" height="${svgH}" viewBox="${vBox}" style="overflow:${isBust ? 'hidden' : 'visible'};">
           ${defsSvg}
-          <ellipse cx="0" cy="198" rx="72" ry="13" fill="rgba(0,0,0,0.24)"/>
-          ${getHairBackSvg(hairStyle, uid, hairColor)}
+          ${isBust ? `<clipPath id="${bustClipId}"><rect x="-155" y="-175" width="310" height="281"/></clipPath>` : ''}
+          <g ${isBust ? `clip-path="url(#${bustClipId})"` : ''}>
+            ${!isBust ? `
+              <ellipse cx="0" cy="198" rx="70" ry="12" fill="rgba(0,0,0,0.24)"/>
+              ${renderTwoBoneLegsSvg(sec * 7.5, isWalkingNow, pantsColor, is3d)}
+            ` : ''}
 
-          <!-- Tailored Legs & Studio Footwear -->
-          <g transform="translate(${(walkStride * 0.45).toFixed(1)}, 0)">
-            <rect x="-25" y="114" width="18" height="68" rx="8" fill="${pantsColor}" stroke="#0F172A" stroke-width="3.4"/>
-            <path d="M -29 178 Q -16 174 -5 180 L -4 194 L -31 194 Z" fill="#1E293B" stroke="#0F172A" stroke-width="3"/>
-            <line x1="-30" y1="192" x2="-5" y2="192" stroke="#F8FAFC" stroke-width="2.5"/>
-          </g>
-          <g transform="translate(${(-walkStride * 0.45).toFixed(1)}, 0)">
-            <rect x="7" y="114" width="18" height="68" rx="8" fill="${pantsColor}" stroke="#0F172A" stroke-width="3.4"/>
-            <path d="M 5 180 Q 16 174 29 178 L 31 194 L 4 194 Z" fill="#1E293B" stroke="#0F172A" stroke-width="3"/>
-            <line x1="5" y1="192" x2="30" y2="192" stroke="#F8FAFC" stroke-width="2.5"/>
-          </g>
+            <g transform="translate(0, ${(chestBreathY + bustCheerOffset).toFixed(2)}) rotate(${torsoTiltDeg.toFixed(2)} 0 96) scale(1, ${chestScaleY.toFixed(3)})">
+              <!-- Multi-Strand Back Hair & Nape Shadow Bed -->
+              <g transform="translate(${(-headTurnX * 0.65).toFixed(2)}, 0)">
+                ${getHairBackSvg(hairStyle, uid, hairColor, hairStroke, hairSwayDeg, is3d)}
+              </g>
 
-          <!-- Left Articulated Sleeve & Hand -->
-          <path d="M -42 10 Q -68 46 -60 ${lHandY.toFixed(1)}" fill="none" stroke="#0F172A" stroke-width="22" stroke-linecap="round"/>
-          <path d="M -42 10 Q -68 46 -60 ${lHandY.toFixed(1)}" fill="none" stroke="${sleeveColor}" stroke-width="15.5" stroke-linecap="round"/>
-          ${renderArticulatedHandSvg(-60, lHandY + 4, skinColor, false)}
+              <!-- Left Tailored Sleeve + Shirt Cuff + Hand -->
+              ${renderTailoredArmSvg({
+                sx: -38,
+                sy: 12,
+                upperLen: 36,
+                foreLen: 33,
+                shoulderDeg: lShoulderDeg,
+                elbowDeg: lElbowDeg,
+                sleeveColor,
+                sleeveStroke,
+                skinColor,
+                skinStroke,
+                handPose: 'rest',
+                is3d,
+                uid,
+              })}
 
-          <!-- Cel-Shaded Torso & Outfit -->
-          <path d="M -44 0 C -50 38 -48 88 -42 120 L 42 120 C 48 88 50 38 44 0 Q 22 -7 0 -7 Q -22 -7 -44 0 Z" fill="url(#${uid}_outfit)" stroke="#0F172A" stroke-width="3.8" stroke-linejoin="round"/>
-          ${outfitStyle === 'seifuku' ? `<path d="M -44 102 L 44 102 L 50 126 L -50 126 Z" fill="${outfitColor}" stroke="#0F172A" stroke-width="3.2"/>` : ''}
-          ${getOutfitOverlaySvg(outfitStyle, outfitColor, charAccent)}
-          ${getAccessorySvg(accessory === 'tie' || accessory === 'bowtie' ? accessory : 'none', charAccent, hairColor)}
+              <!-- Tailored Torso & Outfit -->
+              <path d="M -44 0 C -50 38 -48 90 -43 128 L 43 128 C 48 90 50 38 44 0 Q 22 -7 0 -7 Q -22 -7 -44 0 Z" fill="url(#${uid}_outfit)" stroke="${outfitStroke}" stroke-width="${is3d ? '0' : '2.4'}" stroke-linejoin="round" ${is3d ? `filter="url(#${uid}_ao)"` : ''}/>
+              <path d="M 42 4 C 47 38 46 78 41 112" fill="none" stroke="${is3d ? '#FFFFFF' : charAccent}" stroke-width="${is3d ? '2.4' : '1.8'}" opacity="${is3d ? '0.32' : '0.45'}" stroke-linecap="round"/>
+              ${outfitStyle === 'seifuku' && !isBust ? `<path d="M -45 102 L 45 102 L 51 126 L -51 126 Z" fill="${outfitColor}" stroke="${outfitStroke}" stroke-width="${is3d ? '0' : '2.2'}"/>` : ''}
+              ${getOutfitOverlaySvg(outfitStyle, outfitColor, charAccent, outfitStroke, is3d)}
+              ${getAccessorySvg(accessory === 'tie' || accessory === 'bowtie' ? accessory : 'none', charAccent, hairColor)}
 
-          <!-- Right Expressive Gesturing Arm, Hand & Prop -->
-          <path d="M 42 10 Q 76 ${(isSpeaking || armExtra !== 0 ? 28 - armWave * 0.5 : 54).toFixed(1)} ${rHandX} ${rHandY.toFixed(1)}" fill="none" stroke="#0F172A" stroke-width="22" stroke-linecap="round"/>
-          <path d="M 42 10 Q 76 ${(isSpeaking || armExtra !== 0 ? 28 - armWave * 0.5 : 54).toFixed(1)} ${rHandX} ${rHandY.toFixed(1)}" fill="none" stroke="${sleeveColor}" stroke-width="15.5" stroke-linecap="round"/>
-          ${renderArticulatedHandSvg(rHandX, rHandY, skinColor, true)}
-          ${getHandPropSvg(handProp, rHandX + 4, rHandY - 5, charAccent, sec)}
+              <!-- Slender Anime Neck & Cast Chin Shadow -->
+              <path d="M -10.5 -15 L -12.5 5.5 Q 0 12 12.5 5.5 L 10.5 -15 Z" fill="url(#${uid}_skin)" stroke="${skinStroke}" stroke-width="${is3d ? '0' : '2.0'}"/>
+              <path d="M -10.5 -10 Q 0 2.5 10.5 -10 L 11 -2.5 Q 0 6.5 -11 -2.5 Z" fill="${skinShadow}" opacity="${is3d ? '0.68' : '0.80'}"/>
 
-          <!-- Sculpted Neck & Chin Cast Shadow -->
-          <path d="M -12 -14 L -14 6 Q 0 13 14 6 L 12 -14 Z" fill="url(#${uid}_skin)" stroke="#0F172A" stroke-width="3"/>
-          <path d="M -12 -10 Q 0 3 12 -10 L 12 -4 Q 0 7 -12 -4 Z" fill="${skinShadow}" opacity="0.85"/>
+              <!-- Head Group (2.5D Turn Parallax + Nod + Expressive Tilt) -->
+              <g transform="rotate(${headTiltZ.toFixed(2)} 0 -10) translate(0, ${headNodY.toFixed(2)})">
+                <!-- Half-Tucked Delicate Ears (mostly hidden behind cheek hair locks!) -->
+                <g transform="translate(${(-headTurnX * 0.42).toFixed(2)}, 0)">
+                  <ellipse cx="-44.5" cy="-47" rx="5.0" ry="8.6" fill="url(#${uid}_skin)" stroke="${skinStroke}" stroke-width="${is3d ? '0' : '1.9'}"/>
+                  <ellipse cx="-44.5" cy="-47" rx="2.6" ry="4.4" fill="#FDA4AF" opacity="0.35"/>
+                  <ellipse cx="44.5" cy="-47" rx="5.0" ry="8.6" fill="url(#${uid}_skin)" stroke="${skinStroke}" stroke-width="${is3d ? '0' : '1.9'}"/>
+                  <ellipse cx="44.5" cy="-47" rx="2.6" ry="4.4" fill="#FDA4AF" opacity="0.35"/>
+                </g>
 
-          <!-- Head Group with subtle breathing bob -->
-          <g transform="translate(0, ${(breathe * 0.18).toFixed(1)})">
-            <!-- Ears -->
-            <ellipse cx="-49" cy="-54" rx="7.5" ry="11" fill="url(#${uid}_skin)" stroke="#0F172A" stroke-width="3.2"/>
-            <path d="M -50 -58 Q -46 -54 -49 -50" fill="none" stroke="${skinShadow}" stroke-width="2" stroke-linecap="round"/>
-            <ellipse cx="49" cy="-54" rx="7.5" ry="11" fill="url(#${uid}_skin)" stroke="#0F172A" stroke-width="3.2"/>
-            <path d="M 50 -58 Q 46 -54 49 -50" fill="none" stroke="${skinShadow}" stroke-width="2" stroke-linecap="round"/>
+                <!-- Sculpted Anime Face + Forehead Bangs Shadow + 3D Specular Cheek/Nose Glow -->
+                <g transform="translate(${(headTurnX * 0.32).toFixed(2)}, 0)" ${is3d ? `filter="url(#${uid}_ao)"` : ''}>
+                  <path d="${facePath}" fill="url(#${uid}_skin)" stroke="${skinStroke}" stroke-width="${is3d ? '0' : '2.2'}" stroke-linejoin="round"/>
+                  <path d="M -43 -72 Q 0 -63 43 -72 Q 40 -98 0 -106 Q -40 -98 -43 -72 Z" fill="${skinShadow}" opacity="${is3d ? '0.32' : '0.22'}"/>
+                  ${is3d ? `
+                    <!-- 3D Rim Light along jawline & soft 3D cheek highlight -->
+                    <path d="M 38 -36 C 35 -22 20 -10 2 -6.5" fill="none" stroke="#FFFFFF" stroke-width="2.0" opacity="0.36" stroke-linecap="round"/>
+                    <ellipse cx="-24" cy="-38" rx="7" ry="4" fill="#FFFFFF" opacity="0.22" filter="url(#${uid}_softglow)"/>
+                  ` : ''}
+                </g>
 
-            <!-- Sculpted Anime Face Contour -->
-            <path d="${facePath}" fill="url(#${uid}_skin)" stroke="#0F172A" stroke-width="3.8" stroke-linejoin="round"/>
-            <!-- Soft hair cast shadow across upper forehead -->
-            <path d="M -45 -76 Q 0 -64 45 -76 Q 42 -98 0 -106 Q -42 -98 -45 -76 Z" fill="${skinShadow}" opacity="0.28"/>
+                <!-- Facial Features (Blush + Pinpoint Nose + Golden-Ratio Eyes + AIUEO Mouth) -->
+                <g transform="translate(${(headTurnX * 0.92).toFixed(2)}, 0)">
+                  ${getFacialDetailSvg(facialDetail, uid, hairColor, is3d)}
+                  ${is3d ? `
+                    <!-- Smooth 3D Sculpted Nose Bridge Highlight & Soft Tip Shadow -->
+                    <ellipse cx="-1.2" cy="-36.2" rx="1.9" ry="3.8" fill="#FFFFFF" opacity="0.46"/>
+                    <ellipse cx="0.6" cy="-33.0" rx="2.4" ry="1.4" fill="${skinShadow}" opacity="0.52"/>
+                  ` : `
+                    <!-- Delicate Anime Pinpoint Nose -->
+                    <path d="M -0.4 -36.5 L -1.5 -33.6 L 0.9 -33.0" fill="none" stroke="${skinShadow}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                    <circle cx="-2.0" cy="-35.0" r="1.1" fill="#FFFFFF" opacity="0.72"/>
+                  `}
+                  ${getEyesV4Svg(uid, emotion, eyeOpenness, eyeColor, hairColor, eyeStyle, browLift, gazeX, gazeY, joyClosedSmile, is3d)}
+                  ${getVisemeMouthV4Svg(uid, emotion, viseme, smoothAmp, false, is3d)}
+                  <!-- Primary Solid Brows Under Hair -->
+                  ${browsSvg}
+                </g>
 
-            ${getFacialDetailSvg(facialDetail, hairColor)}
-            <!-- Delicate anime nose highlight & shadow -->
-            <path d="M -1 -45 L -2.5 -39.5 L 1 -38.5" fill="none" stroke="${skinShadow}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+                <!-- Multi-Strand Layered Front Hair, Cheek Locks, Ahoge & Accessories -->
+                <g transform="translate(${(headTurnX * 1.12).toFixed(2)}, 0)">
+                  ${getHairFrontSvg(hairStyle, uid, hairColor, hairStroke, hairSwayDeg, charAccent, is3d)}
+                  <!-- Anime Translucent Brow Pass (0.52 opacity) so emotion reads clearly through wispy hair! -->
+                  <g opacity="0.52">${browsSvg}</g>
+                  <g transform="rotate(${(hairSwayDeg * 0.5).toFixed(2)} 28 -112)">
+                    ${getAccessorySvg(accessory === 'tie' || accessory === 'bowtie' ? 'none' : accessory, charAccent, hairColor)}
+                  </g>
+                </g>
+              </g>
 
-            ${getProEyesSvg(uid, emotion, blink, eyeColor, hairColor, eyeStyle, browLift)}
-            ${getExpressiveMouthSvg(emotion, openR, false)}
-            ${getHairFrontSvg(hairStyle, uid, hairColor)}
-            ${getAccessorySvg(accessory === 'tie' || accessory === 'bowtie' ? 'none' : accessory, charAccent, hairColor)}
+              <!-- Right Foreground Tailored Sleeve + Crisp White Shirt Cuff + Sculpted Hand & Prop -->
+              ${renderTailoredArmSvg({
+                sx: 38,
+                sy: 12,
+                upperLen: 36,
+                foreLen: 34,
+                shoulderDeg: rShoulderDeg,
+                elbowDeg: rElbowDeg,
+                sleeveColor,
+                sleeveStroke,
+                skinColor,
+                skinStroke,
+                handPose: rHandPose,
+                is3d,
+                uid,
+                propSvgBuilder: (hx, hy) => getHandPropSvg(handProp, hx, hy - 1, charAccent, sec),
+              })}
+            </g>
           </g>
         </svg>
       </div>
     `
   }
 
-  // 3. KAWAII MASCOT PRO (Cat / Shiba / Owl / Bear — Animated Tail, Fluffy Cheeks, ω Mouth & Props)
+  // 3. KAWAII MASCOT PRO v4 (2D Kawaii Illustration & 3D Plush/Vinyl Toy Mode)
   if (effectiveRig === 'mascot_cat') {
     const earColor = cfg.hair_color ?? '#F59E0B'
     const furColor = cfg.skin_color ?? '#FFFBEB'
-    const furShadow = shadeHex(furColor, -18)
-    const tailWag = Math.sin(sec * 4.2) * 14
-    const rPawY = ((isSpeaking || armExtra !== 0) ? 24 : 68) - armWave * 0.85
+    const furStroke = is3d ? 'none' : '#59331D'
+    const swFur = is3d ? '0' : '2.6'
+    const aoAttr = is3d ? `filter="url(#${uid}_ao)"` : ''
+    const tailWag = Math.sin(sec * 3.8 + phaseOff) * 14
+    const rPawY = 46 - Math.sin(sec * 4.2) * (isSpeaking ? 10 : 3)
+    const svgW = isBust ? 344 : 292
+    const svgH = isBust ? 334 : 404
+    const vBox = isBust ? '-135 -154 270 260' : '-135 -154 270 362'
+    const bustClipId = `${uid}_mbust_crop`
 
     const ears = species === 'bear'
       ? `
-        <circle cx="-40" cy="-104" r="20" fill="${earColor}" stroke="#0F172A" stroke-width="4"/>
-        <circle cx="-40" cy="-104" r="10" fill="#FDE68A"/>
-        <circle cx="40" cy="-104" r="20" fill="${earColor}" stroke="#0F172A" stroke-width="4"/>
-        <circle cx="40" cy="-104" r="10" fill="#FDE68A"/>
+        <circle cx="-40" cy="-102" r="20" fill="${is3d ? `url(#${uid}_hair)` : earColor}" stroke="${furStroke}" stroke-width="${swFur}" ${aoAttr}/>
+        <circle cx="-40" cy="-102" r="10" fill="#FDE68A"/>
+        <circle cx="40" cy="-102" r="20" fill="${is3d ? `url(#${uid}_hair)` : earColor}" stroke="${furStroke}" stroke-width="${swFur}" ${aoAttr}/>
+        <circle cx="40" cy="-102" r="10" fill="#FDE68A"/>
       `
       : species === 'owl'
         ? `
-          <polygon points="-46,-88 -66,-132 -16,-106" fill="${earColor}" stroke="#0F172A" stroke-width="3.8" stroke-linejoin="round"/>
-          <polygon points="46,-88 66,-132 16,-106" fill="${earColor}" stroke="#0F172A" stroke-width="3.8" stroke-linejoin="round"/>
+          <polygon points="-46,-86 -66,-130 -16,-104" fill="${is3d ? `url(#${uid}_hair)` : earColor}" stroke="${furStroke}" stroke-width="${swFur}" stroke-linejoin="round"/>
+          <polygon points="46,-86 66,-130 16,-104" fill="${is3d ? `url(#${uid}_hair)` : earColor}" stroke="${furStroke}" stroke-width="${swFur}" stroke-linejoin="round"/>
         `
         : `
-          <polygon points="-48,-76 -58,-134 -12,-104" fill="${earColor}" stroke="#0F172A" stroke-width="4" stroke-linejoin="round"/>
-          <polygon points="48,-76 58,-134 12,-104" fill="${earColor}" stroke="#0F172A" stroke-width="4" stroke-linejoin="round"/>
-          <polygon points="-43,-85 -50,-119 -21,-101" fill="#FDA4AF"/>
-          <polygon points="43,-85 50,-119 21,-101" fill="#FDA4AF"/>
+          <g transform="rotate(${(hairSwayDeg * 0.7).toFixed(2)} -36 -94)" ${aoAttr}>
+            <polygon points="-48,-74 -58,-132 -12,-102" fill="${is3d ? `url(#${uid}_hair)` : earColor}" stroke="${furStroke}" stroke-width="${swFur}" stroke-linejoin="round"/>
+            <polygon points="-43,-83 -50,-117 -21,-99" fill="#FDA4AF"/>
+          </g>
+          <g transform="rotate(${(hairSwayDeg * 0.7).toFixed(2)} 36 -94)" ${aoAttr}>
+            <polygon points="48,-74 58,-132 12,-102" fill="${is3d ? `url(#${uid}_hair)` : earColor}" stroke="${furStroke}" stroke-width="${swFur}" stroke-linejoin="round"/>
+            <polygon points="43,-83 50,-117 21,-99" fill="#FDA4AF"/>
+          </g>
         `
 
     return `
       <div style="${outerStyle}">
         ${auraHtml}
-        <svg width="292" height="404" viewBox="-135 -152 270 362" style="overflow:visible;">
+        <svg width="${svgW}" height="${svgH}" viewBox="${vBox}" style="overflow:${isBust ? 'hidden' : 'visible'};">
           ${defsSvg}
-          <ellipse cx="0" cy="194" rx="70" ry="13" fill="rgba(0,0,0,0.22)"/>
+          ${isBust ? `<clipPath id="${bustClipId}"><rect x="-150" y="-168" width="300" height="274"/></clipPath>` : ''}
+          <g ${isBust ? `clip-path="url(#${bustClipId})"` : ''}>
+            ${!isBust ? `
+              <ellipse cx="0" cy="194" rx="68" ry="12" fill="rgba(0,0,0,0.22)"/>
+              <ellipse cx="-22" cy="168" rx="15" ry="23" fill="url(#${uid}_skin)" stroke="${furStroke}" stroke-width="${swFur}"/>
+              <ellipse cx="22" cy="168" rx="15" ry="23" fill="url(#${uid}_skin)" stroke="${furStroke}" stroke-width="${swFur}"/>
+            ` : ''}
+            <g transform="translate(0, ${(chestBreathY + bustCheerOffset).toFixed(2)})">
+              ${species !== 'owl' ? `
+                <g transform="rotate(${tailWag.toFixed(1)} -34 96)">
+                  <path d="M -34 96 C -86 86 -96 34 -68 26 C -50 22 -50 60 -30 80 Z" fill="url(#${uid}_hair)" stroke="${furStroke}" stroke-width="${swFur}" stroke-linejoin="round"/>
+                </g>
+              ` : ''}
+              <path d="M -46 4 C -56 48 -54 116 -34 132 L 34 132 C 54 116 56 48 46 4 Z" fill="url(#${uid}_outfit)" stroke="${outfitStroke}" stroke-width="${swFur}" ${aoAttr}/>
+              <ellipse cx="0" cy="68" rx="24" ry="38" fill="#FFFFFF" opacity="0.92"/>
+              ${getOutfitOverlaySvg(outfitStyle, outfitColor, charAccent, outfitStroke, is3d)}
+              ${getAccessorySvg(accessory === 'tie' || accessory === 'bowtie' ? accessory : 'bowtie', charAccent, earColor)}
 
-          <!-- Wagging Mascot Tail -->
-          ${species !== 'owl' ? `
-            <g transform="rotate(${tailWag.toFixed(1)} -34 106)">
-              <path d="M -34 106 C -86 96 -96 42 -68 34 C -50 30 -50 68 -30 88 Z" fill="${earColor}" stroke="#0F172A" stroke-width="3.8" stroke-linejoin="round"/>
+              <g transform="translate(-56, ${(68 + chestBreathY).toFixed(1)})" ${aoAttr}>
+                <ellipse cx="0" cy="0" rx="14" ry="19" fill="url(#${uid}_skin)" stroke="${furStroke}" stroke-width="${swFur}"/>
+                <circle cx="0" cy="3" r="4.8" fill="#FDA4AF" opacity="0.85"/>
+              </g>
+
+              <g transform="rotate(${headTiltZ.toFixed(2)} 0 -12) translate(${(headTurnX * 0.5).toFixed(2)}, ${headNodY.toFixed(2)})">
+                ${ears}
+                <path d="M -56 -54 C -62 -92 -34 -110 0 -110 C 34 -110 62 -92 56 -54 C 66 -42 60 -22 44 -16 C 28 -5 -28 -5 -44 -16 C -60 -22 -66 -42 -56 -54 Z" fill="${is3d ? `url(#${uid}_skin)` : furColor}" stroke="${furStroke}" stroke-width="${swFur}" stroke-linejoin="round" ${aoAttr}/>
+                <path d="M -18 -106 Q 0 -90 18 -106" fill="${earColor}" opacity="0.78"/>
+                <g transform="translate(${(headTurnX * 0.7).toFixed(2)}, 0)">
+                  <ellipse cx="0" cy="-27" rx="23" ry="15" fill="#FFFFFF"/>
+                  <ellipse cx="-33" cy="-34" rx="11" ry="6" fill="url(#${uid}_blush)"/>
+                  <ellipse cx="33" cy="-34" rx="11" ry="6" fill="url(#${uid}_blush)"/>
+                  ${getEyesV4Svg(uid, emotion, eyeOpenness, eyeColor, earColor, species === 'owl' ? 'round' : 'anime', browLift, gazeX, gazeY, joyClosedSmile, is3d)}
+                  ${getBrowsSvg(emotion, earColor, browLift)}
+                  ${species === 'owl'
+                    ? `<polygon points="0,-26 -7,-37 7,-37" fill="#F59E0B" stroke="${furStroke}" stroke-width="${is3d ? '0' : '1.9'}"/>`
+                    : `<polygon points="0,-31 -5.2,-37 5.2,-37" fill="#FB7185" stroke="${furStroke}" stroke-width="${is3d ? '0' : '1.6'}"/>`
+                  }
+                  ${species === 'cat' ? `
+                    <line x1="-45" y1="-34" x2="-60" y2="-37" stroke="#64748B" stroke-width="1.9" stroke-linecap="round"/>
+                    <line x1="-45" y1="-28" x2="-59" y2="-27" stroke="#64748B" stroke-width="1.9" stroke-linecap="round"/>
+                    <line x1="45" y1="-34" x2="60" y2="-37" stroke="#64748B" stroke-width="1.9" stroke-linecap="round"/>
+                    <line x1="45" y1="-28" x2="59" y2="-27" stroke="#64748B" stroke-width="1.9" stroke-linecap="round"/>
+                  ` : ''}
+                  ${getVisemeMouthV4Svg(uid, emotion, viseme, smoothAmp, true, is3d)}
+                  ${getAccessorySvg(accessory === 'glasses' || accessory === 'hat' || accessory === 'headphones' ? accessory : 'none', charAccent, earColor)}
+                </g>
+              </g>
+
+              <g transform="translate(58, ${rPawY.toFixed(1)})" ${aoAttr}>
+                <ellipse cx="0" cy="0" rx="14" ry="19" fill="url(#${uid}_skin)" stroke="${furStroke}" stroke-width="${swFur}"/>
+                <circle cx="0" cy="3" r="4.8" fill="#FDA4AF" opacity="0.85"/>
+              </g>
+              ${getHandPropSvg(handProp, 62, rPawY - 8, charAccent, sec)}
             </g>
-          ` : ''}
-
-          <!-- Cute Stubby Legs & Paws -->
-          <ellipse cx="-22" cy="168" rx="16" ry="24" fill="${furColor}" stroke="#0F172A" stroke-width="3.6"/>
-          <ellipse cx="22" cy="168" rx="16" ry="24" fill="${furColor}" stroke="#0F172A" stroke-width="3.6"/>
-
-          <!-- Mascot Coat / Vest Body -->
-          <path d="M -46 4 C -56 48 -54 114 -34 126 L 34 126 C 54 114 56 48 46 4 Z" fill="url(#${uid}_outfit)" stroke="#0F172A" stroke-width="4"/>
-          <ellipse cx="0" cy="68" rx="24" ry="38" fill="#FFFFFF" opacity="0.92"/>
-          ${getOutfitOverlaySvg(outfitStyle, outfitColor, charAccent)}
-          ${getAccessorySvg(accessory === 'tie' || accessory === 'bowtie' ? accessory : 'bowtie', charAccent, earColor)}
-
-          <!-- Fluffy Paws & Hand Prop -->
-          <g transform="translate(-58, ${(74 - armWave * 0.3).toFixed(1)})">
-            <ellipse cx="0" cy="0" rx="15" ry="21" fill="${furColor}" stroke="#0F172A" stroke-width="3.8"/>
-            <circle cx="0" cy="3" r="5" fill="#FDA4AF" opacity="0.8"/>
           </g>
-          <g transform="translate(60, ${rPawY.toFixed(1)})">
-            <ellipse cx="0" cy="0" rx="15" ry="21" fill="${furColor}" stroke="#0F172A" stroke-width="3.8"/>
-            <circle cx="0" cy="3" r="5" fill="#FDA4AF" opacity="0.8"/>
-          </g>
-          ${getHandPropSvg(handProp, 64, rPawY - 8, charAccent, sec)}
-
-          <!-- Fluffy Mascot Head -->
-          ${ears}
-          <path d="M -56 -56 C -62 -94 -34 -112 0 -112 C 34 -112 62 -94 56 -56 C 66 -44 60 -24 44 -18 C 28 -6 -28 -6 -44 -18 C -60 -24 -66 -44 -56 -56 Z" fill="${furColor}" stroke="#0F172A" stroke-width="4" stroke-linejoin="round"/>
-          <!-- Forehead stripe markings -->
-          <path d="M -18 -108 Q 0 -92 18 -108" fill="${earColor}" opacity="0.78"/>
-          <!-- Muzzle Cushion -->
-          <ellipse cx="0" cy="-31" rx="24" ry="17" fill="#FFFFFF" stroke="${furShadow}" stroke-width="1.5"/>
-          <ellipse cx="-35" cy="-38" rx="9" ry="4.5" fill="#FB7185" opacity="0.42"/>
-          <ellipse cx="35" cy="-38" rx="9" ry="4.5" fill="#FB7185" opacity="0.42"/>
-          ${getProEyesSvg(uid, emotion, blink, eyeColor, earColor, species === 'owl' ? 'round' : 'anime', browLift)}
-          ${species === 'owl'
-            ? `<polygon points="0,-31 -8,-43 8,-43" fill="#F59E0B" stroke="#0F172A" stroke-width="2.4"/>`
-            : `<polygon points="0,-37 -6,-44 6,-44" fill="#FB7185" stroke="#0F172A" stroke-width="2"/>`
-          }
-          <!-- Whiskers for Cat -->
-          ${species === 'cat' ? `
-            <line x1="-46" y1="-39" x2="-63" y2="-42" stroke="#334155" stroke-width="2.4" stroke-linecap="round"/>
-            <line x1="-46" y1="-32" x2="-62" y2="-31" stroke="#334155" stroke-width="2.4" stroke-linecap="round"/>
-            <line x1="46" y1="-39" x2="63" y2="-42" stroke="#334155" stroke-width="2.4" stroke-linecap="round"/>
-            <line x1="46" y1="-32" x2="62" y2="-31" stroke="#334155" stroke-width="2.4" stroke-linecap="round"/>
-          ` : ''}
-          ${getExpressiveMouthSvg(emotion, openR, true)}
-          ${getAccessorySvg(accessory === 'glasses' || accessory === 'hat' || accessory === 'headphones' ? accessory : 'none', charAccent, earColor)}
         </svg>
       </div>
     `
   }
 
-  // 4. EDITORIAL BUSINESS PRO (PIVOT / Vox / Modern Shaded Vector Presenter)
-  if (effectiveRig === 'business_flat') {
-    const rArmY = ((isSpeaking || armExtra !== 0) ? 14 : 66) - armWave * 0.85
-    return `
-      <div style="${outerStyle}">
-        ${auraHtml}
-        <svg width="296" height="420" viewBox="-135 -154 270 364" style="overflow:visible;">
-          ${defsSvg}
-          <ellipse cx="0" cy="198" rx="70" ry="13" fill="rgba(0,0,0,0.22)"/>
-          ${getHairBackSvg(hairStyle, uid, hairColor)}
-          <rect x="${(-27 + walkStride * 0.5).toFixed(1)}" y="110" width="20" height="78" rx="8" fill="#0F172A"/>
-          <rect x="${(7 - walkStride * 0.5).toFixed(1)}" y="110" width="20" height="78" rx="8" fill="#0F172A"/>
-          <rect x="${(-30 + walkStride * 0.5).toFixed(1)}" y="182" width="24" height="12" rx="5" fill="#1E293B" stroke="#0F172A" stroke-width="2.5"/>
-          <rect x="${(6 - walkStride * 0.5).toFixed(1)}" y="182" width="24" height="12" rx="5" fill="#1E293B" stroke="#0F172A" stroke-width="2.5"/>
-
-          <!-- Left Arm -->
-          <path d="M -48 10 Q -74 44 -68 ${(76 - armWave * 0.3).toFixed(1)}" fill="none" stroke="#0F172A" stroke-width="22" stroke-linecap="round"/>
-          <path d="M -48 10 Q -74 44 -68 ${(76 - armWave * 0.3).toFixed(1)}" fill="none" stroke="${sleeveLight}" stroke-width="16" stroke-linecap="round"/>
-          ${renderArticulatedHandSvg(-68, 79 - armWave * 0.3, skinColor, false)}
-
-          <!-- Broad Editorial Shoulders & Suit -->
-          <path d="M -54 4 L -40 116 L 40 116 L 54 4 Q 30 -8 0 -8 Q -30 -8 -54 4 Z" fill="url(#${uid}_outfit)" stroke="#0F172A" stroke-width="3.8" stroke-linejoin="round"/>
-          ${getOutfitOverlaySvg(outfitStyle, outfitColor, charAccent)}
-          ${getAccessorySvg(accessory === 'tie' || accessory === 'bowtie' ? accessory : 'tie', charAccent, hairColor)}
-
-          <!-- Right Gesturing Arm -->
-          <path d="M 48 10 Q 80 34 78 ${rArmY.toFixed(1)}" fill="none" stroke="#0F172A" stroke-width="22" stroke-linecap="round"/>
-          <path d="M 48 10 Q 80 34 78 ${rArmY.toFixed(1)}" fill="none" stroke="${sleeveLight}" stroke-width="16" stroke-linecap="round"/>
-          ${renderArticulatedHandSvg(78, rArmY, skinColor, true)}
-          ${getHandPropSvg(handProp, 82, rArmY - 5, charAccent, sec)}
-
-          <!-- Neck & Editorial Sculpted Head -->
-          <path d="M -13 -14 L -15 4 Q 0 11 15 4 L 13 -14 Z" fill="url(#${uid}_skin)" stroke="#0F172A" stroke-width="2.8"/>
-          <path d="M -13 -10 Q 0 2 13 -10 L 13 -4 Q 0 6 -13 -4 Z" fill="${skinShadow}"/>
-          <ellipse cx="-45" cy="-56" rx="6.5" ry="10" fill="url(#${uid}_skin)" stroke="#0F172A" stroke-width="3"/>
-          <ellipse cx="45" cy="-56" rx="6.5" ry="10" fill="url(#${uid}_skin)" stroke="#0F172A" stroke-width="3"/>
-          <rect x="-44" y="-114" width="88" height="104" rx="38" fill="url(#${uid}_skin)" stroke="#0F172A" stroke-width="3.6"/>
-          ${getFacialDetailSvg(facialDetail, hairColor)}
-          <path d="M -1 -48 L -3 -40 L 1.5 -39" fill="none" stroke="${skinShadow}" stroke-width="2.4" stroke-linecap="round"/>
-          ${getProEyesSvg(uid, emotion, blink, eyeColor, hairColor, eyeStyle, browLift)}
-          ${getExpressiveMouthSvg(emotion, openR, false)}
-          ${getHairFrontSvg(hairStyle, uid, hairColor)}
-          ${getAccessorySvg(accessory === 'tie' || accessory === 'bowtie' ? 'none' : accessory, charAccent, hairColor)}
-        </svg>
-      </div>
-    `
-  }
-
-  // 5. CYBER BOT PRO (Holographic Titanium Sci-Fi AI Navigator)
+  // 4. CYBER BOT PRO v4 (2D Sci-Fi Vector & 3D Glossy Ceramic-Vinyl Robot)
   if (effectiveRig === 'cyber_bot') {
-    const hover = Math.sin(sec * 2.6) * 9
-    const rPodY = ((isSpeaking || armExtra !== 0) ? 20 : 56) - armWave * 0.8
-    const ledEyes = blink
-      ? `<line x1="-28" y1="-58" x2="-10" y2="-58" stroke="${charAccent}" stroke-width="4.5" stroke-linecap="round"/><line x1="10" y1="-58" x2="28" y2="-58" stroke="${charAccent}" stroke-width="4.5" stroke-linecap="round"/>`
-      : emotion === 'happy'
-        ? `<path d="M -28 -54 Q -19 -68 -10 -54" fill="none" stroke="${charAccent}" stroke-width="5" stroke-linecap="round"/><path d="M 10 -54 Q 19 -68 28 -54" fill="none" stroke="${charAccent}" stroke-width="5" stroke-linecap="round"/>`
-        : `
-          <ellipse cx="-19" cy="-58" rx="8.5" ry="9.5" fill="${charAccent}"/>
-          <circle cx="-21" cy="-61" r="2.8" fill="#FFFFFF"/>
-          <ellipse cx="19" cy="-58" rx="8.5" ry="9.5" fill="${charAccent}"/>
-          <circle cx="17" cy="-61" r="2.8" fill="#FFFFFF"/>
-        `
+    const hover = Math.sin(sec * 2.4 + phaseOff) * (isBust ? 4 : 7)
+    const rPodY = 44 - Math.sin(sec * 4.2) * (isSpeaking ? 10 : 3)
+    const swBot = is3d ? '0' : '2.6'
+    const aoAttr = is3d ? `filter="url(#${uid}_ao)"` : ''
+    const shellFill = is3d ? `url(#${uid}_skin)` : '#F8FAFC'
+    const ledEyes = eyeOpenness <= 0.14
+      ? `<line x1="-28" y1="-58" x2="-10" y2="-58" stroke="${charAccent}" stroke-width="4.2" stroke-linecap="round"/><line x1="10" y1="-58" x2="28" y2="-58" stroke="${charAccent}" stroke-width="4.2" stroke-linecap="round"/>`
+      : `
+        <ellipse cx="${(-19 + gazeX).toFixed(1)}" cy="-58" rx="8.5" ry="${(9.5 * eyeOpenness).toFixed(1)}" fill="${charAccent}"/>
+        <circle cx="${(-21 + gazeX).toFixed(1)}" cy="-61" r="2.8" fill="#FFFFFF"/>
+        <ellipse cx="${(19 + gazeX).toFixed(1)}" cy="-58" rx="8.5" ry="${(9.5 * eyeOpenness).toFixed(1)}" fill="${charAccent}"/>
+        <circle cx="${(17 + gazeX).toFixed(1)}" cy="-61" r="2.8" fill="#FFFFFF"/>
+      `
     const bars = [0.4, 0.75, 1, 0.85, 1, 0.75, 0.4].map((wMul, idx) => {
-      const bh = isSpeaking ? Math.max(4, Math.round((4 + mouthAmp * 20) * wMul)) : 4
+      const bh = isSpeaking ? Math.max(4, Math.round((4 + smoothAmp * 20) * wMul)) : 4
       const bx = -24 + idx * 7.5
       return `<rect x="${bx.toFixed(1)}" y="${(-33 - bh / 2).toFixed(1)}" width="5" height="${bh}" rx="2.5" fill="${charAccent}"/>`
     }).join('')
 
     return `
-      <div style="${outerStyle}; margin-top:${hover.toFixed(1)}px;">
+      <div style="${outerStyle}">
         ${auraHtml}
-        <svg width="280" height="400" viewBox="-130 -152 260 356" style="overflow:visible;">
+        <svg width="${isBust ? 330 : 280}" height="${isBust ? 326 : 396}" viewBox="${isBust ? '-130 -154 260 258' : '-130 -154 260 356'}" style="overflow:${isBust ? 'hidden' : 'visible'};">
           ${defsSvg}
-          <!-- Holographic Ground Projection Ring -->
-          <ellipse cx="0" cy="186" rx="58" ry="11" fill="none" stroke="${charAccent}" stroke-width="3" opacity="0.55"/>
-          <ellipse cx="0" cy="186" rx="36" ry="6" fill="${charAccent}" opacity="0.28"/>
+          ${!isBust ? `
+            <ellipse cx="0" cy="186" rx="56" ry="10" fill="none" stroke="${charAccent}" stroke-width="2.4" opacity="0.55"/>
+            <ellipse cx="0" cy="186" rx="34" ry="5.5" fill="${charAccent}" opacity="0.26"/>
+          ` : ''}
+          <g transform="translate(0, ${hover.toFixed(1)})">
+            <path d="M -48 4 C -54 58 -40 116 0 136 C 40 116 54 58 48 4 Q 24 -6 0 -6 Q -24 -6 -48 4 Z" fill="${shellFill}" stroke="#1E293B" stroke-width="${swBot}" ${aoAttr}/>
+            <path d="M -34 14 L 34 14 L 22 104 L -22 104 Z" fill="#0F172A" stroke="${charAccent}" stroke-width="2.2"/>
+            <circle cx="0" cy="54" r="22" fill="url(#${uid}_core)"/>
+            <circle cx="0" cy="54" r="${(7 + (isSpeaking ? smoothAmp * 6 : 0)).toFixed(1)}" fill="#FFFFFF"/>
 
-          <!-- Sleek Titanium Chassis -->
-          <path d="M -48 4 C -54 58 -40 112 0 132 C 40 112 54 58 48 4 Q 24 -6 0 -6 Q -24 -6 -48 4 Z" fill="#F1F5F9" stroke="#0F172A" stroke-width="4"/>
-          <path d="M -34 14 L 34 14 L 22 104 L -22 104 Z" fill="#0F172A" stroke="${charAccent}" stroke-width="2.5"/>
-          <circle cx="0" cy="54" r="22" fill="url(#${uid}_core)"/>
-          <circle cx="0" cy="54" r="${7 + (isSpeaking ? mouthAmp * 6 : 0)}" fill="#FFFFFF"/>
+            <g transform="translate(-66, 52)" ${aoAttr}>
+              <rect x="-11" y="-17" width="22" height="34" rx="11" fill="${shellFill}" stroke="#1E293B" stroke-width="${swBot}"/>
+              <line x1="-5" y1="0" x2="5" y2="0" stroke="${charAccent}" stroke-width="2.6" stroke-linecap="round"/>
+            </g>
+            <g transform="translate(66, ${rPodY.toFixed(1)})" ${aoAttr}>
+              <rect x="-11" y="-17" width="22" height="34" rx="11" fill="${shellFill}" stroke="#1E293B" stroke-width="${swBot}"/>
+              <line x1="-5" y1="0" x2="5" y2="0" stroke="${charAccent}" stroke-width="2.6" stroke-linecap="round"/>
+            </g>
+            ${getHandPropSvg(handProp, 72, rPodY - 8, charAccent, sec)}
 
-          <!-- Holographic Floating Hands + Prop -->
-          <g transform="translate(-68, ${(54 - armWave * 0.4).toFixed(1)})">
-            <rect x="-12" y="-18" width="24" height="36" rx="12" fill="#E2E8F0" stroke="#0F172A" stroke-width="3.2"/>
-            <line x1="-6" y1="0" x2="6" y2="0" stroke="${charAccent}" stroke-width="3" stroke-linecap="round"/>
+            <g transform="rotate(${(headTiltZ * 0.8).toFixed(2)} 0 -20)" ${aoAttr}>
+              <line x1="0" y1="-116" x2="0" y2="-138" stroke="#1E293B" stroke-width="4.2" stroke-linecap="round"/>
+              <circle cx="0" cy="-141" r="7" fill="${charAccent}" stroke="#1E293B" stroke-width="${is3d ? '0' : '2'}"/>
+              <rect x="-65" y="-76" width="11" height="33" rx="5.5" fill="${charAccent}" stroke="#1E293B" stroke-width="${swBot}"/>
+              <rect x="54" y="-76" width="11" height="33" rx="5.5" fill="${charAccent}" stroke="#1E293B" stroke-width="${swBot}"/>
+              <rect x="-57" y="-116" width="114" height="104" rx="38" fill="${shellFill}" stroke="#1E293B" stroke-width="${swBot}"/>
+              <rect x="-44" y="-92" width="88" height="68" rx="23" fill="url(#${uid}_visor)" stroke="${charAccent}" stroke-width="2.4"/>
+              <path d="M -33 -84 Q -10 -90 18 -84" fill="none" stroke="#FFFFFF" stroke-width="2.4" opacity="${is3d ? '0.45' : '0.28'}" stroke-linecap="round"/>
+              ${ledEyes}
+              ${bars}
+            </g>
           </g>
-          <g transform="translate(68, ${rPodY.toFixed(1)})">
-            <rect x="-12" y="-18" width="24" height="36" rx="12" fill="#E2E8F0" stroke="#0F172A" stroke-width="3.2"/>
-            <line x1="-6" y1="0" x2="6" y2="0" stroke="${charAccent}" stroke-width="3" stroke-linecap="round"/>
-          </g>
-          ${getHandPropSvg(handProp, 74, rPodY - 8, charAccent, sec)}
-
-          <!-- Helmet, Side Fins & Curved Glass OLED Visor -->
-          <line x1="0" y1="-116" x2="0" y2="-138" stroke="#0F172A" stroke-width="5" stroke-linecap="round"/>
-          <circle cx="0" cy="-141" r="7.5" fill="${charAccent}" stroke="#0F172A" stroke-width="2.5"/>
-          <rect x="-66" y="-76" width="12" height="34" rx="6" fill="${charAccent}" stroke="#0F172A" stroke-width="3"/>
-          <rect x="54" y="-76" width="12" height="34" rx="6" fill="${charAccent}" stroke="#0F172A" stroke-width="3"/>
-          <rect x="-58" y="-116" width="116" height="104" rx="38" fill="#F8FAFC" stroke="#0F172A" stroke-width="4"/>
-          <rect x="-45" y="-92" width="90" height="68" rx="24" fill="url(#${uid}_visor)" stroke="${charAccent}" stroke-width="2.8"/>
-          <path d="M -34 -84 Q -10 -90 18 -84" fill="none" stroke="#FFFFFF" stroke-width="2.5" opacity="0.28" stroke-linecap="round"/>
-          ${ledEyes}
-          ${bars}
         </svg>
       </div>
     `
   }
 
-  // 6. CLASSIC STICKMAN v1 (Backward Compatible Default)
+  // 5. CLASSIC STICKMAN v1 (Backward Compatible)
   const glasses = ch.accessory === 'glasses'
-    ? '<circle cx="-15" cy="-60" r="14" fill="none" stroke="#111827" stroke-width="3.5"/><circle cx="15" cy="-60" r="14" fill="none" stroke="#111827" stroke-width="3.5"/><line x1="-1" y1="-60" x2="1" y2="-60" stroke="#111827" stroke-width="3.5"/>'
+    ? '<circle cx="-15" cy="-50" r="13" fill="none" stroke="#111827" stroke-width="3.2"/><circle cx="15" cy="-50" r="13" fill="none" stroke="#111827" stroke-width="3.2"/><line x1="-2" y1="-50" x2="2" y2="-50" stroke="#111827" stroke-width="3.2"/>'
     : ''
   const tie = ch.accessory === 'tie'
     ? `<polygon points="0,4 -10,56 0,72 10,56" fill="${accent}" stroke="#111827" stroke-width="3"/>`
@@ -1074,7 +1770,8 @@ export function renderAvatarHtml(
   const hair = ch.accessory === 'hair'
     ? '<path d="M -52 -74 Q -25 -126 12 -118 Q 48 -114 54 -72 Q 16 -96 -52 -74 Z" fill="#1E293B"/>'
     : ''
-  const mouthRy = 2.5 + openR * 10
+  const mouthRy = 2.5 + (isSpeaking ? smoothAmp * 9 : 0)
+  const legSwing = isWalkingNow ? Math.sin(sec * 7.5) * 14 : 0
 
   return `
     <div style="${outerStyle}">
@@ -1082,16 +1779,16 @@ export function renderAvatarHtml(
       <svg width="240" height="360" viewBox="-120 -140 240 360" style="overflow:visible;">
         ${defsSvg}
         <ellipse cx="0" cy="200" rx="68" ry="14" fill="rgba(0,0,0,0.18)"/>
-        <line x1="-16" y1="90" x2="${(-24 + walkStride * 0.6).toFixed(1)}" y2="195" stroke="#111827" stroke-width="14" stroke-linecap="round"/>
-        <line x1="16" y1="90" x2="${(24 - walkStride * 0.6).toFixed(1)}" y2="195" stroke="#111827" stroke-width="14" stroke-linecap="round"/>
+        <line x1="-16" y1="90" x2="${(-22 + legSwing).toFixed(1)}" y2="195" stroke="#111827" stroke-width="14" stroke-linecap="round"/>
+        <line x1="16" y1="90" x2="${(22 - legSwing).toFixed(1)}" y2="195" stroke="#111827" stroke-width="14" stroke-linecap="round"/>
         <path d="M -38 0 Q -44 92 -28 96 L 28 96 Q 44 92 38 0 Z" fill="#FFFFFF" stroke="#111827" stroke-width="7"/>
         ${tie}
-        <line x1="-34" y1="12" x2="-68" y2="${78 - armWave * 0.5}" stroke="#111827" stroke-width="13" stroke-linecap="round"/>
-        <line x1="34" y1="12" x2="72" y2="${((isSpeaking || armExtra !== 0) ? 26 : 74) - armWave}" stroke="#111827" stroke-width="13" stroke-linecap="round"/>
-        <circle cx="0" cy="-58" r="56" fill="#FFFFFF" stroke="#111827" stroke-width="7"/>
+        <line x1="-34" y1="12" x2="-66" y2="74" stroke="#111827" stroke-width="13" stroke-linecap="round"/>
+        <line x1="34" y1="12" x2="72" y2="${(44 - Math.sin(sec * 4.5) * (isSpeaking ? 14 : 3)).toFixed(1)}" stroke="#111827" stroke-width="13" stroke-linecap="round"/>
+        <circle cx="0" cy="-52" r="54" fill="#FFFFFF" stroke="#111827" stroke-width="7"/>
         ${hair}
-        ${getProEyesSvg(uid, emotion, blink, '#111827', '#111827', 'round', 0)}${glasses}
-        <ellipse cx="2" cy="-34" rx="${7 + openR * 5}" ry="${mouthRy.toFixed(1)}" fill="${openR > 0.2 ? '#EF4444' : '#111827'}"/>
+        ${getEyesV4Svg(uid, emotion, eyeOpenness, '#111827', '#111827', 'round', 0)}${glasses}
+        <ellipse cx="2" cy="-27" rx="${7 + smoothAmp * 4}" ry="${mouthRy.toFixed(1)}" fill="${smoothAmp > 0.18 && isSpeaking ? '#EF4444' : '#111827'}"/>
       </svg>
     </div>
   `

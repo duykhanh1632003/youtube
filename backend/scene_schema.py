@@ -68,6 +68,30 @@ TemplateId = Literal[
     "step_roadmap_horizontal",
 ]
 CharacterPresence = Literal["auto", "stage_host", "mini_pip", "visual_only"]
+CharacterFraming = Literal["auto", "vtuber_bust", "full_body"]
+CharacterRenderStyle = Literal["2d", "3d"]
+TelopStyle = Literal["classic", "tv_jp", "minimal", "editorial_bar", "cinema_clean", "glass_pill"]
+VisualThemeId = Literal[
+    "auto",
+    "vox_editorial_paper",
+    "kurzgesagt_cosmic",
+    "nhk_documentary_slate",
+    "tokyo_pop_variety",
+    "cyber_matrix_neon",
+    "warm_cafe_sketchbook",
+    "medical_clean_mint",
+    "historical_parchment",
+    "wallstreet_emerald",
+    "minimal_nordic_glass",
+    "vintage_16mm_film",
+    "retro_press_archive",
+    "vhs_90s_analog",
+    "ghibli_watercolor_storybook",
+    "noir_detective_cinema",
+    "ukiyoe_washi_japan",
+    "blueprint_engineering",
+    "chalkboard_classroom",
+]
 StingerType = Literal[
     "none",
     "auto",
@@ -159,6 +183,8 @@ class Character(Placement):
     enter_motion: CharacterEntrance = "none"
     exit_motion: CharacterExit = "none"
     aura: CharacterAura = "none"
+    framing: CharacterFraming = "auto"
+    render_style: CharacterRenderStyle | None = None
 
     @model_validator(mode="after")
     def validate_destination(self):
@@ -253,7 +279,7 @@ class Scene(StrictModel):
     background_asset_id: AssetId | None = None
     background_dim: Annotated[float, Field(ge=0, le=0.85, allow_inf_nan=False)] = 0.0
     visual_style: Literal["stickman", "tachie", "hybrid"] = "stickman"
-    telop_style: Literal["classic", "tv_jp", "minimal"] = "tv_jp"
+    telop_style: TelopStyle = "tv_jp"
     chart_data: ChartData | None = None
     sfx_asset_id: AssetId | None = None
     audio_asset_id: AssetId | None = None
@@ -340,6 +366,8 @@ class Demo(StrictModel):
     style_bible: Annotated[str, Field(max_length=1000)] = ""
     auto_sfx: bool = True
     show_progress_bar: bool = True
+    visual_theme: VisualThemeId = "auto"
+    variant_seed: Annotated[int, Field(ge=0, le=99999)] = 0
 
     @model_validator(mode="after")
     def unique_scene_ids(self):

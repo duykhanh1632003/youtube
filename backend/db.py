@@ -349,7 +349,7 @@ def create_demo_project() -> dict[str, Any]:
         "4. 実験データ",
         "5. 今夜できる3ステップ",
     ]
-    templates = ["hook_impact", "dialogue_duo", "comparison_ng_ok", "big_stat_counter", "bullet_reveal"]
+    templates = ["hook_impact", "case_story_spotlight", "comparison_ng_ok", "big_stat_counter", "bullet_reveal"]
     transitions = ["cut", "fade", "slideleft", "wipeleft", "fade"]
     fx_list = [["shuchusen", "vignette"], ["bokeh"], ["sparkle"], ["shuchusen"], ["sparkle"]]
     badges = ["question", "sweat", "bulb", "bang", "fire"]
@@ -388,6 +388,12 @@ def create_demo_project() -> dict[str, Any]:
         scene["reaction_badge"] = badges[idx]
         scene["sfx_preset"] = sfx_list[idx]
         scene["template_data"] = template_data_list[idx]
+        if len(scene.get("characters") or []) > 1:
+            scene["characters"] = scene["characters"][:1]
+        if scene.get("characters"):
+            scene["characters"][0]["rig_id"] = "vtuber_anime"
+            scene["characters"][0]["id"] = "main"
+        scene["events"] = [e for e in (scene.get("events") or []) if e.get("target") == "main"]
         if idx == 2:
             scene["props"] = [p for p in scene["props"] if p["asset_id"] != "chart"]
 
@@ -459,29 +465,17 @@ def create_demo_project() -> dict[str, Any]:
             "speakers": [
                 {
                     "id": "main",
-                    "name": "ケンジ (Host)",
-                    "role": "host",
-                    "engine": "voicevox",
+                    "name": "アオイ (Host)",
+                    "role": "narrator",
+                    "engine": "edge_tts",
                     "style_id": 3,
-                    "voice_name": "Kore",
-                    "speaker_label": "ずんだもん (ノーマル)",
+                    "voice_name": "ja-JP-NanamiNeural",
+                    "speaker_label": "Edge Nanami (Nữ Nhật · Sáng rõ)",
                     "speed": 1.0,
                     "pitch": 0.0,
                     "intonation": 1.0,
                     "volume": 1.0,
-                },
-                {
-                    "id": "boss",
-                    "name": "ミサキ (Assistant)",
-                    "role": "assistant",
-                    "engine": "voicevox",
-                    "style_id": 2,
-                    "voice_name": "Aoede",
-                    "speaker_label": "四国めたん (ノーマル)",
-                    "speed": 1.0,
-                    "pitch": 0.0,
-                    "intonation": 1.0,
-                    "volume": 1.0,
+                    "custom_character_id": "char_vtuber_aoi",
                 },
             ],
             "reading_dict": {"模式図": "もしきず", "明日の": "あしたの"},
@@ -1149,6 +1143,110 @@ _DEFAULT_CHARACTERS: list[dict[str, Any]] = [
             "persona_bio": "Trợ lý AI tương lai phân tích dữ liệu lớn, công nghệ, vũ trụ và xu hướng tương lai.",
             "speech_style": "クールで明快な次世代AIナビゲーター口調",
             "catchphrase_ja": "最新データから最適解をスキャンします。",
+        },
+    },
+    {
+        "id": "char_3d_haru",
+        "name": "🧊 ハル 3D (3D Stylized Host · Đời sống & Khoa học)",
+        "archetype": "vtuber_anime",
+        "config": {
+            "v10_upgraded": True,
+            "render_style": "3d",
+            "archetype": "vtuber_anime",
+            "hair_style": "wavy_lob",
+            "hair_color": "#4C1D95",
+            "skin_color": "#FFE4D1",
+            "outfit_style": "cardigan",
+            "outfit_color": "#F59E0B",
+            "accent_color": "#FB7185",
+            "eye_color": "#7C3AED",
+            "eye_style": "anime",
+            "facial_detail": "blush",
+            "accessory": "ribbon",
+            "hand_prop": "pointer",
+            "species": "cat",
+            "recommended_voice": "ja-JP-NanamiNeural",
+            "persona_bio": "MC 3D Stylized phong cách Nendoroid/Pixar ấm áp, mắt thủy tinh 3D sống động và biểu cảm thân thiện.",
+            "speech_style": "明るく温かみのある親しみやすい解説口調",
+            "catchphrase_ja": "3つのポイントでスッキリ解き明かしましょう！",
+        },
+    },
+    {
+        "id": "char_3d_leo",
+        "name": "🧊 レオ博士 3D (3D Clay Scholar · Giải mã & Lịch sử)",
+        "archetype": "sensei_scholar",
+        "config": {
+            "v10_upgraded": True,
+            "render_style": "3d",
+            "archetype": "sensei_scholar",
+            "hair_style": "parted_sensei",
+            "hair_color": "#334155",
+            "skin_color": "#FDE2CC",
+            "outfit_style": "blazer",
+            "outfit_color": "#0F766E",
+            "accent_color": "#FACC15",
+            "eye_color": "#0369A1",
+            "eye_style": "anime",
+            "facial_detail": "none",
+            "accessory": "glasses",
+            "hand_prop": "magnifier",
+            "species": "cat",
+            "recommended_voice": "ja-JP-KeitaNeural",
+            "persona_bio": "Giáo sư 3D Clay điềm đạm, chuyên dẫn dắt các video giải mã bí ẩn, vintage, lịch sử và tâm lý chuyên sâu.",
+            "speech_style": "落ち着きと知性のあるドキュメンタリー解説口調",
+            "catchphrase_ja": "実は、目に見えない裏の法則があるのです。",
+        },
+    },
+    {
+        "id": "char_3d_mochi",
+        "name": "🧊 モチ丸 3D (3D Plush Cat · Mèo Bông 3D)",
+        "archetype": "mascot_cat",
+        "config": {
+            "v10_upgraded": True,
+            "render_style": "3d",
+            "archetype": "mascot_cat",
+            "hair_style": "short",
+            "hair_color": "#FB923C",
+            "skin_color": "#FFFBEB",
+            "outfit_style": "hoodie",
+            "outfit_color": "#2563EB",
+            "accent_color": "#FACC15",
+            "eye_color": "#0D9488",
+            "eye_style": "anime",
+            "facial_detail": "blush",
+            "accessory": "bowtie",
+            "hand_prop": "coffee",
+            "species": "cat",
+            "recommended_voice": "ja-JP-MayuNeural",
+            "persona_bio": "Mascot Mèo 3D Toy tròn trịa mịn màng như tượng Vinyl cao cấp, siêu hợp kênh tóm tắt kiến thức nhẹ nhàng.",
+            "speech_style": "かわいくて聞き取りやすいテンポ口調",
+            "catchphrase_ja": "ここだけ覚えればバッチリですニャ！",
+        },
+    },
+    {
+        "id": "char_3d_astro",
+        "name": "🧊 アストロ 3D (3D Vinyl Bot · AI & Công nghệ)",
+        "archetype": "cyber_bot",
+        "config": {
+            "v10_upgraded": True,
+            "render_style": "3d",
+            "archetype": "cyber_bot",
+            "hair_style": "short",
+            "hair_color": "#38BDF8",
+            "skin_color": "#F8FAFC",
+            "outfit_style": "astronaut",
+            "outfit_color": "#1E1B4B",
+            "accent_color": "#22D3EE",
+            "eye_color": "#22D3EE",
+            "eye_style": "anime",
+            "facial_detail": "none",
+            "accessory": "headphones",
+            "hand_prop": "tablet",
+            "species": "cat",
+            "recommended_voice": "ja-JP-NaokiNeural",
+            "persona_bio": "Robot phi hành gia 3D Vinyl bóng bẩy với màn hình OLED phát sáng 3 chiều.",
+            "speech_style": "スマートで明快なテック解説口調",
+            "catchphrase_ja": "未来の視点からデータを可視化します。",
         },
     },
 ]

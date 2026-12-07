@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from collections import Counter
+import hashlib
 import json
 from typing import Any, Literal
 
-from backend.db import get_custom_character, get_project, update_project
+from backend.db import get_custom_character, get_project, list_projects, update_project
 from backend.pipeline_schemas import ScriptSchema
 from backend.prompts import _asset_catalog_summary
 from backend.providers.ai_router import resolve_provider_for_role
@@ -120,6 +122,182 @@ KEEP_SPECIAL_TEMPLATES = {
     "custom_code_scene",
     "three_glb_showcase",
 }
+
+ALL_VISUAL_THEMES: list[str] = [
+    "vintage_16mm_film",
+    "retro_press_archive",
+    "vhs_90s_analog",
+    "ghibli_watercolor_storybook",
+    "noir_detective_cinema",
+    "ukiyoe_washi_japan",
+    "blueprint_engineering",
+    "chalkboard_classroom",
+    "vox_editorial_paper",
+    "kurzgesagt_cosmic",
+    "nhk_documentary_slate",
+    "tokyo_pop_variety",
+    "cyber_matrix_neon",
+    "warm_cafe_sketchbook",
+    "medical_clean_mint",
+    "historical_parchment",
+    "wallstreet_emerald",
+    "minimal_nordic_glass",
+]
+
+THEME_PALETTES: dict[str, dict[str, str]] = {
+    "vintage_16mm_film": {"background": "#211811", "ink": "#F5E9D0", "accent": "#E59A28", "muted": "#A8947B"},
+    "retro_press_archive": {"background": "#EFE6D2", "ink": "#181512", "accent": "#B91C1C", "muted": "#6B5E4F"},
+    "vhs_90s_analog": {"background": "#0E0B21", "ink": "#F8FAFC", "accent": "#FBBF24", "muted": "#94A3B8"},
+    "ghibli_watercolor_storybook": {"background": "#F4F7EC", "ink": "#1E2A22", "accent": "#EA580C", "muted": "#6C7D70"},
+    "noir_detective_cinema": {"background": "#09090D", "ink": "#F4F4F6", "accent": "#E11D48", "muted": "#71717A"},
+    "ukiyoe_washi_japan": {"background": "#F6EFE0", "ink": "#172030", "accent": "#DC2626", "muted": "#6E6558"},
+    "blueprint_engineering": {"background": "#08203E", "ink": "#F0F9FF", "accent": "#38BDF8", "muted": "#7DD3FC"},
+    "chalkboard_classroom": {"background": "#142820", "ink": "#F8FAFC", "accent": "#FDE047", "muted": "#A7F3D0"},
+    "vox_editorial_paper": {"background": "#F7F4EB", "ink": "#141923", "accent": "#FACC15", "muted": "#64748B"},
+    "kurzgesagt_cosmic": {"background": "#0B0726", "ink": "#F8FAFC", "accent": "#22D3EE", "muted": "#94A3B8"},
+    "nhk_documentary_slate": {"background": "#0E1726", "ink": "#F1F5F9", "accent": "#F59E0B", "muted": "#94A3B8"},
+    "tokyo_pop_variety": {"background": "#FFFDF9", "ink": "#111827", "accent": "#EC4899", "muted": "#6B7280"},
+    "cyber_matrix_neon": {"background": "#050A0E", "ink": "#ECFDF5", "accent": "#10B981", "muted": "#64748B"},
+    "warm_cafe_sketchbook": {"background": "#FDF8F2", "ink": "#291D18", "accent": "#EA580C", "muted": "#8C7A6B"},
+    "medical_clean_mint": {"background": "#F0FDFA", "ink": "#0F172A", "accent": "#14B8A6", "muted": "#64748B"},
+    "historical_parchment": {"background": "#FBF5E8", "ink": "#231811", "accent": "#DC2626", "muted": "#78685A"},
+    "wallstreet_emerald": {"background": "#071C15", "ink": "#F8FAFC", "accent": "#EAB308", "muted": "#94A3B8"},
+    "minimal_nordic_glass": {"background": "#0F172A", "ink": "#F8FAFC", "accent": "#818CF8", "muted": "#94A3B8"},
+}
+
+THEME_TELOP_DEFAULTS: dict[str, str] = {
+    "vintage_16mm_film": "cinema_clean",
+    "retro_press_archive": "editorial_bar",
+    "vhs_90s_analog": "tv_jp",
+    "ghibli_watercolor_storybook": "cinema_clean",
+    "noir_detective_cinema": "cinema_clean",
+    "ukiyoe_washi_japan": "editorial_bar",
+    "blueprint_engineering": "glass_pill",
+    "chalkboard_classroom": "cinema_clean",
+    "vox_editorial_paper": "editorial_bar",
+    "kurzgesagt_cosmic": "glass_pill",
+    "nhk_documentary_slate": "cinema_clean",
+    "tokyo_pop_variety": "tv_jp",
+    "cyber_matrix_neon": "glass_pill",
+    "warm_cafe_sketchbook": "editorial_bar",
+    "medical_clean_mint": "cinema_clean",
+    "historical_parchment": "editorial_bar",
+    "wallstreet_emerald": "cinema_clean",
+    "minimal_nordic_glass": "glass_pill",
+}
+
+STYLE_PREFERRED_THEMES: dict[str, list[str]] = {
+    "science_explainer": [
+        "blueprint_engineering",
+        "kurzgesagt_cosmic",
+        "vintage_16mm_film",
+        "chalkboard_classroom",
+        "medical_clean_mint",
+        "retro_press_archive",
+        "vox_editorial_paper",
+        "nhk_documentary_slate",
+    ],
+    "life_psychology": [
+        "ghibli_watercolor_storybook",
+        "vintage_16mm_film",
+        "warm_cafe_sketchbook",
+        "noir_detective_cinema",
+        "vhs_90s_analog",
+        "ukiyoe_washi_japan",
+        "tokyo_pop_variety",
+    ],
+    "book_framework": [
+        "retro_press_archive",
+        "chalkboard_classroom",
+        "ukiyoe_washi_japan",
+        "vox_editorial_paper",
+        "vintage_16mm_film",
+        "minimal_nordic_glass",
+    ],
+    "career_finance": [
+        "wallstreet_emerald",
+        "retro_press_archive",
+        "blueprint_engineering",
+        "noir_detective_cinema",
+        "vox_editorial_paper",
+        "nhk_documentary_slate",
+    ],
+    "balanced": ALL_VISUAL_THEMES,
+}
+
+OPENING_HOOK_VARIATIONS: list[str] = [
+    "hook_impact",
+    "photo_story_fullbleed",
+    "panoramic_data_dashboard",
+    "quote_cinematic_portrait",
+    "split_versus_arena",
+]
+
+
+def _collect_cross_project_memory(current_project_id: str, limit: int = 5) -> dict[str, Any]:
+    others = [
+        p for p in list_projects()
+        if p.get("id") != current_project_id and (p.get("storyboard") or {}).get("scenes")
+    ][:limit]
+    recent_themes: list[str] = []
+    recent_openers: list[str] = []
+    pair_counts: Counter[tuple[str, str]] = Counter()
+    tpl_counts: Counter[str] = Counter()
+    bg_counts: Counter[str] = Counter()
+
+    for p in others:
+        sb_other = p.get("storyboard") or {}
+        th = sb_other.get("visual_theme")
+        if th and th != "auto":
+            recent_themes.append(str(th))
+        scs = sb_other.get("scenes") or []
+        if scs:
+            op = scs[0].get("template")
+            if op:
+                recent_openers.append(str(op))
+        for s in scs:
+            t = str(s.get("template") or "")
+            b = str(s.get("background_id") or "")
+            if t:
+                tpl_counts[t] += 1
+            if b:
+                bg_counts[b] += 1
+            if t and b:
+                pair_counts[(t, b)] += 1
+
+    return {
+        "prior_count": len(others),
+        "recent_themes": recent_themes,
+        "recent_openers": recent_openers,
+        "pair_counts": pair_counts,
+        "tpl_counts": tpl_counts,
+        "bg_counts": bg_counts,
+    }
+
+
+def _pick_distinct_visual_theme(project: dict[str, Any], memory: dict[str, Any], proj_hash: int) -> str:
+    txt = f"{project.get('title', '')} {project.get('topic', '')}".lower()
+    story_style = str(project.get("story_style") or "science_explainer")
+    if any(k in txt for k in ("lịch sử", "cổ đại", "nhật bản xưa", "edo", "歴史", "江戸", "邪馬台国", "samurai")):
+        pool = ["ukiyoe_washi_japan", "vintage_16mm_film", "historical_parchment", "retro_press_archive", "noir_detective_cinema"]
+    elif any(k in txt for k in ("bí ẩn", "điều tra", "tội phạm", "sự thật", "đen tối", "mystery", "謎")):
+        pool = ["noir_detective_cinema", "vintage_16mm_film", "retro_press_archive", "vhs_90s_analog", "nhk_documentary_slate"]
+    elif any(k in txt for k in ("vintage", "hoài niệm", "thập niên", "retro", "xưa", "昭和", "90年代")):
+        pool = ["vintage_16mm_film", "vhs_90s_analog", "retro_press_archive", "ukiyoe_washi_japan", "ghibli_watercolor_storybook"]
+    elif any(k in txt for k in ("ai", "công nghệ", "tech", "robot", "cyber", "tương lai", "kỹ thuật", "cơ khí")):
+        pool = ["blueprint_engineering", "cyber_matrix_neon", "vhs_90s_analog", "kurzgesagt_cosmic", "minimal_nordic_glass"]
+    elif any(k in txt for k in ("tài chính", "tiền", "đầu tư", "lương", "kinh tế", "投資", "お金")):
+        pool = ["wallstreet_emerald", "retro_press_archive", "vox_editorial_paper", "noir_detective_cinema", "nhk_documentary_slate"]
+    elif any(k in txt for k in ("y học", "sức khỏe", "giấc ngủ", "bệnh", "睡眠", "健康")):
+        pool = ["medical_clean_mint", "ghibli_watercolor_storybook", "chalkboard_classroom", "warm_cafe_sketchbook"]
+    else:
+        pool = list(STYLE_PREFERRED_THEMES.get(story_style, ALL_VISUAL_THEMES))
+
+    full_candidates = pool + [t for t in ALL_VISUAL_THEMES if t not in pool]
+    blocked_recent = set(memory["recent_themes"][:4])
+    fresh = [t for t in full_candidates if t not in blocked_recent]
+    candidates = fresh or full_candidates
+    return candidates[(proj_hash + memory["prior_count"]) % len(candidates)]
 
 
 class LongformError(RuntimeError):
@@ -365,7 +543,15 @@ def _ensure_scene_template_defaults(scene: dict[str, Any]) -> dict[str, Any]:
     return scene
 
 
-def _pick_environment_for_scene(scene: dict[str, Any], idx: int, recent_bgs: list[str]) -> str:
+def _pick_environment_for_scene(
+    scene: dict[str, Any],
+    idx: int,
+    recent_bgs: list[str],
+    *,
+    phase_offset: int = 0,
+    cross_pair_counts: Counter[tuple[str, str]] | None = None,
+    tpl: str = "",
+) -> str:
     txt = f"{scene.get('title_ja', '')} {scene.get('narration_ja', '')} {scene.get('image_prompt', '')} {scene.get('media_query_en', '')}"
     blocked = set(recent_bgs[-4:])
     rules = [
@@ -390,14 +576,25 @@ def _pick_environment_for_scene(scene: dict[str, Any], idx: int, recent_bgs: lis
         (("公園", "散歩", "夕方"), "park_sunset"),
         (("運動", "筋トレ", "ジム"), "gym_health"),
     ]
-    for keywords, env_id in rules:
-        if any(k in txt for k in keywords) and env_id not in blocked:
-            return env_id
-    for offset in range(len(ENV_ROTATION)):
-        candidate = ENV_ROTATION[(idx + offset) % len(ENV_ROTATION)]
-        if candidate not in blocked:
-            return candidate
-    return ENV_ROTATION[idx % len(ENV_ROTATION)]
+    matched = [env_id for keywords, env_id in rules if any(k in txt for k in keywords) and env_id not in blocked]
+    if matched:
+        if cross_pair_counts and len(matched) > 1:
+            matched.sort(key=lambda e: cross_pair_counts.get((tpl, e), 0))
+        first = matched[0]
+        # If this exact (tpl, env) pair was already overused in prior videos, try fresh phase-shifted atmosphere
+        if not cross_pair_counts or cross_pair_counts.get((tpl, first), 0) < 2:
+            return first
+
+    candidates = [
+        ENV_ROTATION[(idx + phase_offset + offset) % len(ENV_ROTATION)]
+        for offset in range(len(ENV_ROTATION))
+        if ENV_ROTATION[(idx + phase_offset + offset) % len(ENV_ROTATION)] not in blocked
+    ]
+    if candidates:
+        if cross_pair_counts:
+            candidates.sort(key=lambda e: cross_pair_counts.get((tpl, e), 0))
+        return candidates[0]
+    return ENV_ROTATION[(idx + phase_offset) % len(ENV_ROTATION)]
 
 
 def generate_longform_storyboard_by_chapters(
@@ -516,6 +713,9 @@ def generate_longform_storyboard_by_chapters(
 def auto_direct_storyboard(
     project_id: str,
     intensity: Literal["balanced", "cinematic"] = "cinematic",
+    *,
+    visual_theme_override: str | None = None,
+    render_style_override: str | None = None,
 ) -> dict[str, Any]:
     project = get_project(project_id)
     if not project:
@@ -527,6 +727,37 @@ def auto_direct_storyboard(
     sb = Demo.model_validate(storyboard).model_dump()
     scenes = sb["scenes"]
     total_n = len(scenes)
+
+    # Cross-Project Visual DNA & Anti-Repetition Memory (v12 Director v4.5)
+    memory = _collect_cross_project_memory(project_id, limit=5)
+    proj_hash = int(
+        hashlib.sha256(f"{project_id}:{project.get('title', '')}:{project.get('topic', '')}".encode("utf-8")).hexdigest()[:8],
+        16,
+    )
+    prior_n = int(memory["prior_count"])
+    tpl_phase = ((proj_hash % len(TEMPLATE_ROTATION)) + prior_n * 5) % len(TEMPLATE_ROTATION) if prior_n > 0 else 0
+    env_phase = ((proj_hash // 7) + prior_n * 7) % len(ENV_ROTATION) if prior_n > 0 else 0
+    tr_phase = ((proj_hash // 13) + prior_n * 3) % len(TRANSITION_PALETTE)
+    stinger_phase = ((proj_hash // 17) + prior_n * 2) % len(STINGER_PALETTE)
+
+    if visual_theme_override and visual_theme_override != "auto" and visual_theme_override in THEME_PALETTES:
+        chosen_theme = visual_theme_override
+        sb["visual_theme"] = chosen_theme
+    else:
+        chosen_theme = str(sb.get("visual_theme") or "auto")
+        if chosen_theme == "auto" or chosen_theme not in THEME_PALETTES:
+            chosen_theme = _pick_distinct_visual_theme(project, memory, proj_hash)
+            sb["visual_theme"] = chosen_theme
+    sb["variant_seed"] = int(sb.get("variant_seed") or (proj_hash % 9973) or 1)
+
+    # Apply theme signature palette unless user manually customized a non-default palette
+    cur_pal = sb.get("palette") or project.get("palette") or {}
+    if visual_theme_override and visual_theme_override in THEME_PALETTES:
+        sb["palette"] = dict(THEME_PALETTES[chosen_theme])
+    elif not cur_pal or cur_pal.get("accent") in (None, "#F5C518"):
+        sb["palette"] = dict(THEME_PALETTES[chosen_theme])
+    theme_telop = THEME_TELOP_DEFAULTS.get(chosen_theme, "tv_jp")
+
     # Cap any single template to <= 15% on videos with >= 8 scenes (minimum 1, or 2 for medium videos)
     max_per_tpl = max(1, (total_n * 15 + 99) // 100) if total_n >= 8 else max(1, total_n)
     tpl_counts: dict[str, int] = {}
@@ -534,7 +765,7 @@ def auto_direct_storyboard(
     recent_bgs: list[str] = []
     prev_tr = ""
     aura_pool = ["none", "bulb", "none", "sparkle", "none", "question", "none", "sweat"]
-    outfit_pool = ["blazer", "lab_coat", "suit", "casual", "hoodie", "apron"]
+    outfit_pool = ["blazer", "lab_coat", "suit", "cardigan", "hoodie", "apron"]
     prop_pool = ["pointer", "none", "book", "flask", "clipboard", "coffee", "magnifier", "none"]
 
     visual_only_tpls = {
@@ -565,6 +796,16 @@ def auto_direct_storyboard(
     # Resolve project-level custom character cast from project.speakers
     cast_by_idx: dict[int, dict[str, Any]] = {}
     project_speakers = list(project.get("speakers") or [])
+    enforce_single_host = len(project_speakers) == 1
+    speaker_render_style = (
+        render_style_override
+        if render_style_override in ("2d", "3d")
+        else (
+            project_speakers[0].get("render_style")
+            if project_speakers and project_speakers[0].get("render_style") in ("2d", "3d")
+            else None
+        )
+    )
     for s_idx, sp in enumerate(project_speakers[:2]):
         cid = sp.get("custom_character_id")
         if cid:
@@ -580,30 +821,47 @@ def auto_direct_storyboard(
         return True
 
     def _pick_next_rotation_tpl(seed_idx: int) -> str:
-        # First pass: strictly obey 5-scene window AND 15% quota
+        # First pass: strictly obey 5-scene window AND 15% quota, preferring templates least used in prior videos
+        fresh_cands: list[str] = []
         for off in range(len(TEMPLATE_ROTATION)):
-            cand = TEMPLATE_ROTATION[(seed_idx + off) % len(TEMPLATE_ROTATION)]
+            cand = TEMPLATE_ROTATION[(seed_idx + tpl_phase + off) % len(TEMPLATE_ROTATION)]
             if _can_use_tpl(cand):
-                return cand
+                fresh_cands.append(cand)
+        if fresh_cands:
+            if prior_n > 0:
+                fresh_cands.sort(key=lambda c: memory["tpl_counts"].get(c, 0))
+            return fresh_cands[0]
         # Second pass (very long 100+ scene videos where 15% quota fills up): obey 5-scene window
         for off in range(len(TEMPLATE_ROTATION)):
-            cand = TEMPLATE_ROTATION[(seed_idx + off) % len(TEMPLATE_ROTATION)]
+            cand = TEMPLATE_ROTATION[(seed_idx + tpl_phase + off) % len(TEMPLATE_ROTATION)]
             if cand not in recent_tpls[-4:]:
                 return cand
-        return TEMPLATE_ROTATION[seed_idx % len(TEMPLATE_ROTATION)]
+        return TEMPLATE_ROTATION[(seed_idx + tpl_phase) % len(TEMPLATE_ROTATION)]
 
-    host_side_toggle = 0
+    host_side_toggle = proj_hash % 2 if prior_n > 0 else 0
     for idx, sc in enumerate(scenes):
         intent = str(sc.get("scene_intent") or "auto")
         tpl = sc.get("template") or "illustrated_story"
+        if enforce_single_host:
+            if len(sc.get("characters") or []) > 1:
+                sc["characters"] = (sc.get("characters") or [])[:1]
+            if tpl == "dialogue_duo":
+                tpl = "case_story_spotlight"
 
         if tpl in KEEP_SPECIAL_TEMPLATES and tpl not in recent_tpls[-1:]:
             pass
         elif idx == 0 and (intent == "hook" or tpl in {"legacy_canvas", "illustrated_story", "hook_impact"}):
-            tpl = "hook_impact"
+            if prior_n == 0:
+                tpl = "hook_impact"
+            else:
+                blocked_openers = set(memory["recent_openers"][:3])
+                avail_openers = [op for op in OPENING_HOOK_VARIATIONS if op not in blocked_openers] or OPENING_HOOK_VARIATIONS
+                tpl = avail_openers[(proj_hash + prior_n) % len(avail_openers)]
         elif intent in INTENT_TO_TEMPLATE:
-            # Prefer primary intent template if fresh & within quota, else try rich documentary alternatives for that intent
-            intent_candidates = INTENT_ALT_TEMPLATES.get(intent, [INTENT_TO_TEMPLATE[intent]])
+            # On first video, prefer canonical primary template; across subsequent videos, rotate rich alternatives!
+            base_alts = list(INTENT_ALT_TEMPLATES.get(intent, [INTENT_TO_TEMPLATE[intent]]))
+            shift = ((proj_hash + prior_n + idx) % len(base_alts)) if prior_n > 0 else 0
+            intent_candidates = base_alts[shift:] + base_alts[:shift]
             chosen = ""
             for cand in intent_candidates:
                 if _can_use_tpl(cand):
@@ -618,10 +876,19 @@ def auto_direct_storyboard(
         recent_tpls.append(tpl)
         tpl_counts[tpl] = tpl_counts.get(tpl, 0) + 1
 
-        # Smart Contextual Environment Selection (24 worlds, 5-scene sliding window anti-repetition)
-        bg_id = _pick_environment_for_scene(sc, idx, recent_bgs)
+        # Smart Contextual Environment Selection (24 multi-variant worlds + Cross-Video pair de-duplication)
+        bg_id = _pick_environment_for_scene(
+            sc,
+            idx,
+            recent_bgs,
+            phase_offset=env_phase,
+            cross_pair_counts=memory["pair_counts"] if prior_n > 0 else None,
+            tpl=tpl,
+        )
         sc["background_id"] = bg_id
         recent_bgs.append(bg_id)
+        if sc.get("telop_style") in (None, "tv_jp"):
+            sc["telop_style"] = theme_telop
 
         _ensure_scene_template_defaults(sc)
 
@@ -655,14 +922,14 @@ def auto_direct_storyboard(
             if sc.get("transition_stinger") in (None, "none"):
                 sc["transition_stinger"] = "chapter_curtain"
         else:
-            tr = TRANSITION_PALETTE[idx % len(TRANSITION_PALETTE)]
+            tr = TRANSITION_PALETTE[(idx + tr_phase) % len(TRANSITION_PALETTE)]
             if tr == prev_tr:
-                tr = TRANSITION_PALETTE[(idx + 2) % len(TRANSITION_PALETTE)]
+                tr = TRANSITION_PALETTE[(idx + tr_phase + 2) % len(TRANSITION_PALETTE)]
             sc["transition"] = tr
             sc["transition_ms"] = 440 if intensity == "cinematic" else 320
             prev_tr = tr
             if sc.get("transition_stinger") in (None, "none"):
-                sc["transition_stinger"] = STINGER_PALETTE[idx % len(STINGER_PALETTE)]
+                sc["transition_stinger"] = STINGER_PALETTE[(idx + stinger_phase) % len(STINGER_PALETTE)]
             if sc.get("transition_stinger") not in (None, "none") and sc.get("sfx_preset") in (None, "none"):
                 sc["sfx_preset"] = "whoosh"
 
@@ -720,6 +987,11 @@ def auto_direct_storyboard(
                     ch["aura"] = aura_pool[(idx + c_idx) % len(aura_pool)]
 
             cfg = dict(ch.get("avatar_config") or {})
+            eff_rstyle = speaker_render_style or ch.get("render_style") or cfg.get("render_style")
+            if eff_rstyle in ("2d", "3d"):
+                ch["render_style"] = eff_rstyle
+                cfg["render_style"] = eff_rstyle
+                ch["avatar_config"] = cfg
             if not ch.get("custom_character_id"):
                 cfg.setdefault("outfit_style", outfit_pool[(idx + c_idx) % len(outfit_pool)])
                 if c_idx == 0 and not cfg.get("hand_prop"):
@@ -730,9 +1002,15 @@ def auto_direct_storyboard(
                 mid_action = MIDSCENE_EVENT_MOTIONS[(idx + 2) % len(MIDSCENE_EVENT_MOTIONS)]
                 if mid_action != ch.get("motion"):
                     events.append({"target": ch["id"], "action": mid_action, "at_ratio": 0.52})
+        if enforce_single_host and chars:
+            valid_id = chars[0].get("id", "main")
+            events = [e for e in events if e.get("target") == valid_id]
         sc["events"] = events
         sc["kinetic_telop"] = True
 
     validated = Demo.model_validate(sb).model_dump()
-    updated = update_project(project_id, {"storyboard": validated})
-    return {"project": updated, "updated_scenes": len(validated["scenes"])}
+    patch_data: dict[str, Any] = {"storyboard": validated}
+    if validated.get("palette"):
+        patch_data["palette"] = validated["palette"]
+    updated = update_project(project_id, patch_data)
+    return {"project": updated, "updated_scenes": len(validated["scenes"]), "visual_theme": validated.get("visual_theme")}

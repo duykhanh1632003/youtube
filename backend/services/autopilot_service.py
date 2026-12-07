@@ -341,7 +341,12 @@ def start_autopilot_from_topic(config: dict[str, Any]) -> dict[str, Any]:
     voice_mode = str(config.get("voice_mode") or "edge_tts")
     host_cid = config.get("host_character_id")
     cohost_cid = config.get("cohost_character_id")
+    render_style_pref = config.get("character_render_style")
     init_mode = "duo" if cohost_cid else "single"
+    init_speakers = _build_speakers_for_mode(init_mode, voice_mode, host_cid, cohost_cid)
+    if render_style_pref in ("2d", "3d"):
+        for sp in init_speakers:
+            sp["render_style"] = render_style_pref
     project = create_project(
         {
             "title": f"Autopilot · {(seed_idea or niche)[:48]}",
@@ -354,7 +359,7 @@ def start_autopilot_from_topic(config: dict[str, Any]) -> dict[str, Any]:
             "aspect": aspect,
             "target_seconds": target_seconds,
             "source_notes": "",
-            "speakers": _build_speakers_for_mode(init_mode, voice_mode, host_cid, cohost_cid),
+            "speakers": init_speakers,
         }
     )
     run_cfg = {
@@ -552,8 +557,12 @@ def _execute_autopilot_job(
                 final_target = 55
             host_cid = cfg.get("host_character_id")
             cohost_cid = cfg.get("cohost_character_id")
-            effective_dialogue = "duo" if cohost_cid else str(idea.get("dialogue_mode") or "single")
+            # Strictly keep single-character video unless user explicitly selected a cohost!
+            effective_dialogue = "duo" if cohost_cid else "single"
             speakers = _build_speakers_for_mode(effective_dialogue, voice_mode, host_cid, cohost_cid)
+            if cfg.get("character_render_style") in ("2d", "3d"):
+                for sp in speakers:
+                    sp["render_style"] = cfg["character_render_style"]
             project = update_project(
                 project_id,
                 {
@@ -671,7 +680,12 @@ def _execute_autopilot_job(
         # 5. Auto-Direct
         def _step_auto_direct():
             nonlocal project
-            ad = auto_direct_storyboard(project_id, intensity="cinematic")
+            ad = auto_direct_storyboard(
+                project_id,
+                intensity="cinematic",
+                visual_theme_override=cfg.get("visual_theme"),
+                render_style_override=cfg.get("character_render_style"),
+            )
             project = ad["project"] or project
             return {"status": "succeeded", "detail": f"Đã đạo diễn {ad['updated_scenes']} cảnh"}
 

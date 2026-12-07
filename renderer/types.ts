@@ -53,6 +53,29 @@ export type TemplateId =
   | 'step_roadmap_horizontal'
 
 export type CharacterPresence = 'auto' | 'stage_host' | 'mini_pip' | 'visual_only'
+export type CharacterFraming = 'auto' | 'vtuber_bust' | 'full_body'
+export type CharacterRenderStyle = '2d' | '3d'
+export type TelopStyle = 'classic' | 'tv_jp' | 'minimal' | 'editorial_bar' | 'cinema_clean' | 'glass_pill'
+export type VisualThemeId =
+  | 'auto'
+  | 'vox_editorial_paper'
+  | 'kurzgesagt_cosmic'
+  | 'nhk_documentary_slate'
+  | 'tokyo_pop_variety'
+  | 'cyber_matrix_neon'
+  | 'warm_cafe_sketchbook'
+  | 'medical_clean_mint'
+  | 'historical_parchment'
+  | 'wallstreet_emerald'
+  | 'minimal_nordic_glass'
+  | 'vintage_16mm_film'
+  | 'retro_press_archive'
+  | 'vhs_90s_analog'
+  | 'ghibli_watercolor_storybook'
+  | 'noir_detective_cinema'
+  | 'ukiyoe_washi_japan'
+  | 'blueprint_engineering'
+  | 'chalkboard_classroom'
 
 export type StingerType =
   | 'none'
@@ -133,6 +156,8 @@ export interface Character extends Placement {
   enter_motion?: CharacterEntrance
   exit_motion?: CharacterExit
   aura?: CharacterAura
+  framing?: CharacterFraming
+  render_style?: CharacterRenderStyle | null
 }
 
 export interface DialogueLine {
@@ -192,7 +217,7 @@ export interface Scene {
   background_asset_id?: string | null
   background_dim?: number
   visual_style?: 'stickman' | 'tachie' | 'hybrid'
-  telop_style?: 'classic' | 'tv_jp' | 'minimal'
+  telop_style?: TelopStyle
   chart_data?: ChartData | null
   sfx_asset_id?: string | null
   audio_asset_id?: string | null
@@ -249,6 +274,8 @@ export interface Demo {
   style_bible?: string
   auto_sfx?: boolean
   show_progress_bar?: boolean
+  visual_theme?: VisualThemeId
+  variant_seed?: number
 }
 
 export interface RenderRuntime {
@@ -273,6 +300,8 @@ export interface V2StageRuntime {
   totalScenes: number
   sceneTitles?: string[]
   transparent?: boolean
+  visualTheme?: VisualThemeId
+  variantSeed?: number
 }
 
 export interface ThumbnailSpec {

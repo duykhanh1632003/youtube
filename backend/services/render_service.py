@@ -182,6 +182,8 @@ def _scene_cache_key(
     renderer_mode: str,
     show_progress_bar: bool,
     palette: dict[str, Any] | None,
+    visual_theme: str = "auto",
+    variant_seed: int = 0,
     channel_name: str | None,
     burn_subtitles: bool,
     asset_hashes: dict[str, str],
@@ -216,6 +218,8 @@ def _scene_cache_key(
             "renderer_mode": renderer_mode,
             "show_progress_bar": show_progress_bar,
             "palette": palette,
+            "visual_theme": visual_theme,
+            "variant_seed": variant_seed,
             "channel_name": channel_name,
             "burn_subtitles": burn_subtitles,
             "assets": used_assets,
@@ -330,6 +334,8 @@ def _render_single_scene_mp4(
     renderer_mode: str,
     show_progress_bar: bool,
     palette: dict[str, Any] | None,
+    visual_theme: str = "auto",
+    variant_seed: int = 0,
     channel_name: str | None,
     burn_subtitles: bool,
     asset_paths: dict[str, str],
@@ -351,6 +357,8 @@ def _render_single_scene_mp4(
         "renderer_mode": renderer_mode,
         "show_progress_bar": show_progress_bar,
         "palette": palette,
+        "visual_theme": visual_theme,
+        "variant_seed": variant_seed,
         "channel_name": channel_name,
         "burn_subtitles": burn_subtitles,
         "_v2_scene_index": scene_index,
@@ -442,6 +450,8 @@ def _render_scenes_with_persistent_workers(
     renderer_mode: str,
     show_progress_bar: bool,
     palette: dict[str, Any] | None,
+    visual_theme: str = "auto",
+    variant_seed: int = 0,
     channel_name: str | None,
     burn_subtitles: bool,
     asset_paths: dict[str, str],
@@ -494,6 +504,8 @@ def _render_scenes_with_persistent_workers(
                                     "renderer_mode": renderer_mode,
                                     "show_progress_bar": show_progress_bar,
                                     "palette": palette,
+                                    "visual_theme": visual_theme,
+                                    "variant_seed": variant_seed,
                                     "channel_name": channel_name,
                                     "burn_subtitles": burn_subtitles,
                                     "_v2_scene_index": idx,
@@ -1135,6 +1147,8 @@ def _execute_render_job(job_id: str, options: dict[str, Any]) -> None:
         if burn_subtitles is None:
             burn_subtitles = demo.get("burn_subtitles", project.get("burn_subtitles", True))
         palette = demo.get("palette") or project.get("palette")
+        visual_theme = str(demo.get("visual_theme") or "auto")
+        variant_seed = int(demo.get("variant_seed") or 0)
         channel_name = demo.get("channel_name") or project.get("channel_name")
         demo_fps = int(demo["fps"])
         width, height, fps, ff_preset, ff_crf = _resolve_quality_profile(quality, aspect, demo_fps)
@@ -1172,6 +1186,8 @@ def _execute_render_job(job_id: str, options: dict[str, Any]) -> None:
                 renderer_mode=renderer_mode,
                 show_progress_bar=show_progress_bar,
                 palette=palette,
+                visual_theme=visual_theme,
+                variant_seed=variant_seed,
                 channel_name=channel_name,
                 burn_subtitles=bool(burn_subtitles),
                 asset_hashes=asset_hashes,
@@ -1217,6 +1233,8 @@ def _execute_render_job(job_id: str, options: dict[str, Any]) -> None:
                     renderer_mode=renderer_mode,
                     show_progress_bar=show_progress_bar,
                     palette=palette,
+                    visual_theme=visual_theme,
+                    variant_seed=variant_seed,
                     channel_name=channel_name,
                     burn_subtitles=bool(burn_subtitles),
                     asset_paths=asset_paths,
@@ -1244,6 +1262,8 @@ def _execute_render_job(job_id: str, options: dict[str, Any]) -> None:
                         renderer_mode=renderer_mode,
                         show_progress_bar=show_progress_bar,
                         palette=palette,
+                        visual_theme=visual_theme,
+                        variant_seed=variant_seed,
                         channel_name=channel_name,
                         burn_subtitles=bool(burn_subtitles),
                         asset_paths=asset_paths,

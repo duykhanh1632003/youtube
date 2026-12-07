@@ -275,7 +275,7 @@ def build_stage_prompt(project: dict[str, Any], stage: Stage) -> dict[str, Any]:
             "- Gắn đúng `scene_intent` cho từng cảnh trong: `hook`, `everyday_case`, `mechanism`, `experiment`, `mistake_vs_fix`, `timeline`, `chat_example`, `summary_action`.\n"
             "- Tiếng Nhật văn phong です・ます tự nhiên, dễ nghe thành tiếng.\n"
             "- Mỗi cảnh phải có `narration_ja` và `narration_vi`.\n"
-            + ("Vì có 2 nhân vật, hãy tạo `dialogue` đối thoại 1-3 câu tự nhiên giữa các `speaker_id` đã cấu hình và ghép lại thành `narration_ja`.\n" if len(speakers) >= 2 else "Để `dialogue` rỗng `[]` và dùng `narration_ja` cho giọng chính.\n")
+            + ("Vì có 2 nhân vật, hãy tạo `dialogue` đối thoại 1-3 câu tự nhiên giữa các `speaker_id` đã cấu hình và ghép lại thành `narration_ja`.\n" if len(speakers) >= 2 else "BẮT BUỘC CHỈ DÙNG 1 NHÂN VẬT DẪN CHÍNH DUY NHẤT (`main`): Để `dialogue` rỗng `[]` và viết toàn bộ lời dẫn mạch lạc vào `narration_ja`.\n")
             + f"Dàn ý đã duyệt:\n{outline_txt}\n"
             "Trả về CHỈ MỘT JSON hợp lệ theo schema dưới đây.\n"
         )
@@ -294,8 +294,9 @@ def build_stage_prompt(project: dict[str, Any], stage: Stage) -> dict[str, Any]:
             "QUY TẮC BẮT BUỘC:\n"
             "1. Đặt `renderer_mode: \"v2_template\"`. Giữ nguyên `scene_id` và `narration_ja` từ kịch bản.\n"
             "2. Luân phiên đổi `template`, `background_id`, `transition` (`hblur`/`coverleft`/`revealright`/`vertopen`/`horzopen`/`smoothleft`/`zoomin`/`dissolve`/`radial`/`circleopen`), `transition_stinger` (`diagonal_shutter`/`split_panels`/`radar_iris`/`neon_scanline`/`zoom_portal`/`page_turn_glide`/`tape_flash`/`chapter_curtain`/`none`), `camera_shot`, `fx`, `reaction_badge`, `sfx_preset`, `kinetic_telop: true`.\n"
-            "3. Nhân vật ưu tiên `rig_id` 2.5D Cel-Shaded (`vtuber_anime`, `sensei_scholar`, `anime_chibi`, `mascot_cat`, `business_flat`, `cyber_bot`, `ai_svg_rig`, `stickman_v1`, hoặc nếu đã có Tachie PNG trong `uploaded_tachie_sprites` thì dùng `tachie_v1` + `sprite_asset_id`), gán `enter_motion` + `motion` sống động (`point_board`, `nod`, `think_pose`, `jump_cheer`, `bow_jp`) + `aura`.\n"
-            f"Catalog tài nguyên hiện có:\n{json.dumps(catalog, ensure_ascii=False)}\n"
+            "3. Nhân vật ưu tiên `rig_id` 2.5D/3D (`vtuber_anime`, `sensei_scholar`, `anime_chibi`, `mascot_cat`, `business_flat`, `cyber_bot`, `ai_svg_rig`, `stickman_v1`, hoặc nếu đã có Tachie PNG trong `uploaded_tachie_sprites` thì dùng `tachie_v1` + `sprite_asset_id`), gán `enter_motion` + `motion` sống động (`point_board`, `nod`, `think_pose`, `jump_cheer`, `bow_jp`) + `aura`.\n"
+            + ("" if len(speakers) >= 2 else "4. QUY TẮC 1 NHÂN VẬT BẮT BUỘC: Mỗi cảnh CHỈ ĐƯỢC CÓ TỐI ĐA 1 NHÂN VẬT (`characters` tối đa 1 phần tử `id: \"main\"`), TUYỆT ĐỐI KHÔNG sinh nhân vật thứ 2 và KHÔNG dùng template `dialogue_duo`.\n")
+            + f"Catalog tài nguyên hiện có:\n{json.dumps(catalog, ensure_ascii=False)}\n"
             f"Kịch bản:\n{script_txt}\n"
             "Trả về CHỈ MỘT JSON hợp lệ theo schema dưới đây.\n"
         )

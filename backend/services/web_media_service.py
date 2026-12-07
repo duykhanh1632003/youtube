@@ -18,6 +18,7 @@ from backend.db import (
     get_ai_cache,
     get_asset,
     get_project,
+    list_projects,
     save_ai_cache,
     save_asset_record,
     update_project,
@@ -836,6 +837,19 @@ def auto_enrich_project_web_media(
     ai_plan = _plan_queries_with_ai_if_available(scenes, project) if use_ai_queries else {}
 
     used_urls: set[str] = set()
+    # Cross-project de-duplication: avoid reusing the exact same web evidence photos from the 3 most recent projects
+    prior_project_urls: set[str] = set()
+    for other_p in list_projects()[:6]:
+        if other_p.get("id") == project_id:
+            continue
+        other_sb = other_p.get("storyboard") or {}
+        for osc in (other_sb.get("scenes") or []):
+            for oaid in [osc.get("evidence_asset_id"), *(osc.get("secondary_asset_ids") or [])]:
+                if oaid:
+                    oasset = get_asset(oaid)
+                    if oasset and oasset.get("source_url"):
+                        prior_project_urls.add(oasset["source_url"])
+
     # Pre-populate used_urls with already attached web assets
     for sc in scenes:
         for aid in [sc.get("evidence_asset_id"), *(sc.get("secondary_asset_ids") or [])]:
@@ -883,9 +897,18 @@ def auto_enrich_project_web_media(
             limit=6,
             allow_share_alike=allow_share_alike,
             aspect=aspect,
-            exclude_urls=used_urls,
+            exclude_urls=used_urls | prior_project_urls,
             client=client,
         )
+        if not hits and prior_project_urls:
+            hits = search_web_media(
+                primary_q,
+                limit=6,
+                allow_share_alike=allow_share_alike,
+                aspect=aspect,
+                exclude_urls=used_urls,
+                client=client,
+            )
         if not hits and " " in primary_q:
             short_q = " ".join(primary_q.split()[:2])
             hits = search_web_media(

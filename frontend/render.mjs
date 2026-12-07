@@ -137,6 +137,8 @@ try {
                  sceneIndex: window.v2SceneIndex || 0,
                  totalScenes: window.v2TotalScenes || window.fixture.scenes.length,
                  transparent: Boolean(window.v2Transparent),
+                 visualTheme: window.fixture.visual_theme || 'auto',
+                 variantSeed: window.fixture.variant_seed || 0,
                };
                const canvas = document.getElementById('three-bg');
                if (isThreeTemplate(s.template, s.custom_code_mode)) {
@@ -195,7 +197,7 @@ try {
       const js = await readFile(new URL(`./node_modules/three/examples/jsm/${rel}`, import.meta.url), 'utf8')
       return route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: js })
     }
-    if (!/^\/(browser|assets|clock|draw|fonts|motion|rig|types|v2\/(stage|templates|thumbnail|fx|easing|characters|environments|icons|stingers)|v3_3d\/engine)$/.test(url.pathname)) {
+    if (!/^\/(browser|assets|clock|draw|fonts|motion|rig|types|v2\/(stage|templates|thumbnail|fx|easing|characters|environments|icons|stingers|themes)|v3_3d\/engine)$/.test(url.pathname)) {
       return route.abort()
     }
     const source = await readFile(new URL(`../renderer${url.pathname}.ts`, import.meta.url), 'utf8')
