@@ -4,6 +4,11 @@ import { defineConfig } from 'vite'
 
 export default defineConfig({
   plugins: [react()],
+  resolve: {
+    alias: {
+      three: fileURLToPath(new URL('./node_modules/three', import.meta.url)),
+    },
+  },
   server: {
     host: '127.0.0.1',
     port: 5173,

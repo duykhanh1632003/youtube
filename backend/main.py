@@ -28,17 +28,26 @@ from backend.db import (
     create_demo_project,
     create_project,
     delete_asset,
+    delete_custom_character,
     delete_project,
+    delete_research_report,
+    delete_watchlist_channel,
     get_asset,
+    get_custom_character,
     get_job,
     get_project,
+    get_research_report,
     get_usage_summary,
     init_db,
     list_assets,
+    list_custom_characters,
     list_jobs,
     list_projects,
+    list_research_reports,
+    list_watchlist,
     save_asset_record,
     update_project,
+    upsert_custom_character,
 )
 from backend.diagnostics import (
     aivisspeech_version,
@@ -51,14 +60,46 @@ from backend.pipeline_schemas import (
     ImportStageRequest,
     OutlineSchema,
     ProjectCreate,
+    ProjectIdeaSchema,
     ProjectUpdate,
     ReviewSchema,
     ScriptSchema,
     SeoSchema,
 )
 from backend.prompts import Stage, build_stage_prompt
+from backend.providers.ai_router import resolve_provider_for_role, stage_to_role
+from backend.providers.cli_agent import CliAgentProvider, detect_installed_clis
 from backend.providers.gemini import GeminiError, GeminiProvider
+from backend.providers.gemini_image import generate_image_asset
+from backend.providers.video_gen import (
+    VideoGenError,
+    attach_video_to_scene,
+    enqueue_video_gen_job,
+    ensure_video_worker_started,
+    generate_kenburns_video_asset,
+    import_pexels_video_asset,
+    search_pexels_videos,
+    test_comfyui_connection,
+)
 from backend.scene_schema import Demo
+from backend.services.autopilot_service import (
+    AutopilotError,
+    cancel_autopilot_job,
+    enqueue_project_autopilot,
+    start_autopilot_from_topic,
+)
+from backend.services.code_scene_service import CodeSceneError, generate_custom_scene_code
+from backend.services.longform_service import (
+    LongformError,
+    auto_direct_storyboard,
+    generate_longform_script_by_chapters,
+    generate_longform_storyboard_by_chapters,
+)
+from backend.services.remotion_export import (
+    CHANNEL_PRESETS,
+    build_remotion_export_zip,
+    materialize_remotion_workspace,
+)
 from backend.services.render_service import (
     RenderError,
     cancel_render_job,
@@ -67,8 +108,27 @@ from backend.services.render_service import (
     list_project_exports,
     render_thumbnail_png,
 )
+from backend.services.research_service import (
+    ResearchError,
+    analyze_competitor_video,
+    create_project_from_report,
+    mine_japanese_keywords,
+    search_niche_and_outliers,
+    sync_watchlist_channel,
+    test_youtube_connection,
+)
+from backend.services.rewrite_service import (
+    compute_originality_report,
+    create_project_from_rewrite,
+    rewrite_competitor_to_original,
+    rewrite_single_scene_for_originality,
+)
+from backend.services.sfx_pack import SFX_PRESETS, ensure_sfx_preset
+from backend.services.transcript_service import extract_competitor_script
 from backend.services.tts_service import (
     TTSError,
+    clean_recorded_audio_to_pcm_wav,
+    edge_tts_available,
     fetch_speakers,
     generate_project_tts,
     normalize_audio_to_pcm_wav,
@@ -78,13 +138,14 @@ from backend.services.tts_service import (
 )
 
 SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
-MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
     ensure_worker_started()
+    ensure_video_worker_started()
     yield
 
 
@@ -124,31 +185,6 @@ def _stage_schema(stage: Stage):
         "review": ReviewSchema,
         "seo": SeoSchema,
     }[stage]
-
-
-def _save_stage_data(project: dict[str, Any], stage: Stage, validated_data: dict[str, Any]) -> dict[str, Any]:
-    patch: dict[str, Any] = {stage: validated_data}
-    if stage == "script" and project.get("storyboard"):
-        # Keep existing visual storyboard synced with edited script lines
-        sb = dict(project["storyboard"])
-        by_id = {s["scene_id"]: s for s in sb.get("scenes") or []}
-        synced_scenes = []
-        for idx, item in enumerate(validated_data.get("scenes") or []):
-            sid = item["scene_id"]
-            if sid in by_id:
-                existing = dict(by_id[sid])
-                existing["narration_ja"] = item["narration_ja"]
-                existing["narration_reading_ja"] = item.get("narration_reading_ja")
-                existing["narration_vi"] = item.get("narration_vi")
-                existing["title_ja"] = item.get("title_ja") or existing.get("title_ja")
-                if item.get("dialogue"):
-                    existing["dialogue"] = item["dialogue"]
-                synced_scenes.append(existing)
-            else:
-                synced_scenes.append(_default_scene_from_script(item, idx, project))
-        sb["scenes"] = synced_scenes
-        patch["storyboard"] = sb
-    return update_project(project["id"], patch)  # type: ignore[return-value]
 
 
 def _default_scene_from_script(item: dict[str, Any], idx: int, project: dict[str, Any]) -> dict[str, Any]:
@@ -191,6 +227,7 @@ def _default_scene_from_script(item: dict[str, Any], idx: int, project: dict[str
             }
         )
     bgs = ["office", "whiteboard", "meeting", "train", "bedroom_night"]
+    tpls = ["hook_impact", "illustrated_story", "bullet_reveal", "comparison_ng_ok", "quote_study"]
     return {
         "scene_id": item["scene_id"],
         "duration_frames": est_sec * 30,
@@ -199,19 +236,50 @@ def _default_scene_from_script(item: dict[str, Any], idx: int, project: dict[str
         "narration_reading_ja": item.get("narration_reading_ja"),
         "narration_vi": item.get("narration_vi"),
         "dialogue": item.get("dialogue") or [],
+        "template": "dialogue_duo" if len(chars) >= 2 else (tpls[0] if idx == 0 else tpls[(idx % (len(tpls) - 1)) + 1]),
+        "transition": "cut" if idx == 0 else "fade",
+        "transition_ms": 350,
+        "fx": ["shuchusen"] if idx == 0 else [],
+        "reaction_badge": "question" if idx == 0 else "none",
+        "sfx_preset": "impact" if idx == 0 else "pop",
+        "template_data": {"headline": item.get("title_ja") or item["narration_ja"][:18], "bullets": [item["narration_ja"][:30]]},
         "background_id": bgs[idx % len(bgs)],
         "background_asset_id": None,
-        "background_dim": 0.1,
+        "background_dim": 0.15,
         "visual_style": project.get("visual_mode", "hybrid"),
         "telop_style": "tv_jp",
         "characters": chars,
         "props": [],
         "events": [],
         "camera": {"preset": "slow_zoom" if idx % 2 == 0 else "static", "strength": 0.06 if idx % 2 == 0 else 0},
-        "text": [{"label": item.get("title_ja") or "", "x": 0.12, "y": 0.22, "reveal": 0.05}] if item.get("title_ja") else [],
+        "text": [],
         "image_prompt": item.get("visual_note") or "",
         "pause_after_ms": 400,
     }
+
+
+def _save_stage_data(project: dict[str, Any], stage: Stage, validated_data: dict[str, Any]) -> dict[str, Any]:
+    patch: dict[str, Any] = {stage: validated_data}
+    if stage == "script" and project.get("storyboard"):
+        sb = dict(project["storyboard"])
+        by_id = {s["scene_id"]: s for s in sb.get("scenes") or []}
+        synced_scenes = []
+        for idx, item in enumerate(validated_data.get("scenes") or []):
+            sid = item["scene_id"]
+            if sid in by_id:
+                existing = dict(by_id[sid])
+                existing["narration_ja"] = item["narration_ja"]
+                existing["narration_reading_ja"] = item.get("narration_reading_ja")
+                existing["narration_vi"] = item.get("narration_vi")
+                existing["title_ja"] = item.get("title_ja") or existing.get("title_ja")
+                if item.get("dialogue"):
+                    existing["dialogue"] = item["dialogue"]
+                synced_scenes.append(existing)
+            else:
+                synced_scenes.append(_default_scene_from_script(item, idx, project))
+        sb["scenes"] = synced_scenes
+        patch["storyboard"] = sb
+    return update_project(project["id"], patch)  # type: ignore[return-value]
 
 
 @app.get("/health")
@@ -226,11 +294,14 @@ def health():
         "ai_mode": effective_ai_mode(settings),
         "gemini_configured": bool(settings.gemini_api_key),
         "gemini_model": settings.gemini_model,
+        "cli_agents": [{"id": c["id"], "installed": c["installed"]} for c in detect_installed_clis(settings, include_models=False)],
+        "youtube_configured": bool(settings.youtube_api_key),
         "ffmpeg": ffmpeg,
         "ffprobe": ffprobe,
         "ffmpeg_install": ffmpeg_install_hint() if not (ffmpeg and ffprobe) else None,
         "voicevox": voicevox,
         "aivisspeech": aivis,
+        "edge_tts": edge_tts_available(),
     }
 
 
@@ -247,14 +318,303 @@ def api_patch_settings(patch: SettingsPatch):
 
 @app.post("/api/providers/gemini/test")
 def api_test_gemini():
-    provider = GeminiProvider()
-    return provider.test_connection()
+    return GeminiProvider().test_connection()
+
+
+@app.post("/api/providers/youtube/test")
+def api_test_youtube():
+    return test_youtube_connection()
+
+
+@app.post("/api/providers/comfyui/test")
+def api_test_comfyui():
+    return test_comfyui_connection()
+
+
+@app.get("/api/providers/clis")
+def api_list_cli_agents(refresh: bool = False):
+    return {"clis": detect_installed_clis(include_models=True, refresh_models=refresh)}
+
+
+@app.post("/api/providers/cli/{cli_kind}/test")
+def api_test_cli_agent(cli_kind: Literal["agy", "claude", "codex"]):
+    return CliAgentProvider(cli_kind).test_connection()
+
+
+# ---- Custom Characters & Presets Studio ----
+
+@app.get("/api/presets/channels")
+def api_channel_presets():
+    return {"presets": CHANNEL_PRESETS}
+
+
+@app.get("/api/characters")
+def api_list_custom_characters():
+    return {"characters": list_custom_characters()}
+
+
+class CustomCharacterRequest(BaseModel):
+    id: str | None = Field(default=None, max_length=64)
+    name: str = Field(min_length=1, max_length=80)
+    archetype: Literal["anime_chibi", "mascot_cat", "business_flat", "cyber_bot", "stickman_v1", "tachie_v1"] = "anime_chibi"
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+@app.post("/api/characters")
+def api_save_custom_character(body: CustomCharacterRequest):
+    if body.id:
+        _check_id(body.id, "char_id")
+    return upsert_custom_character(body.model_dump())
+
+
+@app.delete("/api/characters/{char_id}")
+def api_delete_custom_character(char_id: str):
+    _check_id(char_id, "char_id")
+    if not delete_custom_character(char_id):
+        raise HTTPException(status_code=404, detail="Không tìm thấy nhân vật.")
+    return {"deleted": True}
+
+
+class CharacterPortraitRequest(BaseModel):
+    prompt: str = Field(min_length=3, max_length=600)
+    name: str = Field(default="AI Character", min_length=1, max_length=80)
+    style_bible: str = Field(default="Japanese clean anime character sheet portrait, bright studio lighting", max_length=600)
+
+
+@app.post("/api/characters/generate-portrait")
+def api_generate_character_portrait(body: CharacterPortraitRequest):
+    try:
+        return generate_image_asset(
+            prompt=body.prompt,
+            style_bible=body.style_bible,
+            aspect="16:9",
+            kind="tachie",
+            name=body.name,
+        )
+    except GeminiError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @app.get("/api/usage")
 def api_usage():
     return get_usage_summary()
 
+
+# ---- Research & Competitor Intelligence ----
+
+class KeywordMineRequest(BaseModel):
+    seed: str = Field(min_length=1, max_length=200)
+    expand_modifiers: bool = True
+
+
+@app.post("/api/research/keywords")
+def api_research_keywords(body: KeywordMineRequest):
+    try:
+        return mine_japanese_keywords(body.seed, expand_modifiers=body.expand_modifiers)
+    except ResearchError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+class NicheScanRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=200)
+    max_results: int = Field(default=20, ge=5, le=30)
+    published_days: int = Field(default=180, ge=7, le=1825)
+    duration: Literal["any", "short", "medium", "long"] = "any"
+    max_subs: int | None = Field(default=None, ge=100)
+
+
+@app.post("/api/research/niche-scan")
+def api_research_niche_scan(body: NicheScanRequest):
+    try:
+        return search_niche_and_outliers(
+            body.query,
+            max_results=body.max_results,
+            published_days=body.published_days,
+            duration=body.duration,
+            max_subs=body.max_subs,
+        )
+    except ResearchError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.get("/api/research/watchlist")
+def api_list_watchlist():
+    return {"channels": list_watchlist()}
+
+
+class WatchlistAddRequest(BaseModel):
+    channel: str = Field(min_length=1, max_length=200)
+    niche_tag: str = Field(default="", max_length=60)
+    notes: str = Field(default="", max_length=500)
+
+
+@app.post("/api/research/watchlist")
+def api_add_watchlist(body: WatchlistAddRequest):
+    try:
+        return sync_watchlist_channel(body.channel, niche_tag=body.niche_tag, notes=body.notes)
+    except ResearchError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.post("/api/research/watchlist/{channel_id}/sync")
+def api_sync_watchlist(channel_id: str):
+    _check_id(channel_id, "channel_id")
+    try:
+        return sync_watchlist_channel(channel_id)
+    except ResearchError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.delete("/api/research/watchlist/{channel_id}")
+def api_delete_watchlist(channel_id: str):
+    _check_id(channel_id, "channel_id")
+    if not delete_watchlist_channel(channel_id):
+        raise HTTPException(status_code=404, detail="Không tìm thấy kênh trong watchlist.")
+    return {"deleted": True}
+
+
+class VideoXRayRequest(BaseModel):
+    video: str = Field(min_length=5, max_length=300)
+    transcript_override: str = Field(default="", max_length=16000)
+    comments_override: str = Field(default="", max_length=8000)
+    title_override: str = Field(default="", max_length=200)
+
+
+@app.post("/api/research/video-xray")
+def api_video_xray(body: VideoXRayRequest):
+    try:
+        return analyze_competitor_video(
+            body.video,
+            transcript_override=body.transcript_override,
+            comments_override=body.comments_override,
+            title_override=body.title_override,
+        )
+    except ResearchError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.get("/api/research/reports")
+def api_list_reports(kind: str | None = None):
+    return {"reports": list_research_reports(kind=kind)}
+
+
+@app.get("/api/research/reports/{report_id}")
+def api_get_report(report_id: str):
+    _check_id(report_id, "report_id")
+    rep = get_research_report(report_id)
+    if not rep:
+        raise HTTPException(status_code=404, detail="Không tìm thấy báo cáo.")
+    return rep
+
+
+@app.delete("/api/research/reports/{report_id}")
+def api_delete_report(report_id: str):
+    _check_id(report_id, "report_id")
+    if not delete_research_report(report_id):
+        raise HTTPException(status_code=404, detail="Không tìm thấy báo cáo.")
+    return {"deleted": True}
+
+
+@app.post("/api/research/reports/{report_id}/to-project")
+def api_report_to_project(report_id: str):
+    _check_id(report_id, "report_id")
+    try:
+        return create_project_from_report(report_id)
+    except ResearchError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+class ExtractScriptRequest(BaseModel):
+    video: str = Field(min_length=5, max_length=300)
+    transcript_override: str = Field(default="", max_length=24000)
+    allow_audio_fallback: bool = True
+
+
+@app.post("/api/research/extract-script")
+def api_research_extract_script(body: ExtractScriptRequest):
+    try:
+        return extract_competitor_script(
+            body.video,
+            transcript_override=body.transcript_override,
+            allow_audio_fallback=body.allow_audio_fallback,
+        )
+    except ResearchError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+class RewriteOriginalRequest(BaseModel):
+    source_title: str = Field(default="", max_length=300)
+    source_url: str = Field(default="", max_length=300)
+    source_transcript: str = Field(min_length=10, max_length=24000)
+    source_beats: list[dict[str, Any]] = Field(default_factory=list)
+    top_comments: list[str] = Field(default_factory=list)
+    strategy: Literal["dialogue_duo", "ng_ok_contrast", "deep_dive_gaps", "story_reframe", "shorts_60s"] = "dialogue_duo"
+    new_angle_note: str = Field(default="", max_length=2000)
+    target_seconds: int = Field(default=180, ge=45, le=900)
+
+
+@app.post("/api/research/rewrite-original")
+def api_research_rewrite_original(body: RewriteOriginalRequest):
+    try:
+        return rewrite_competitor_to_original(
+            source_title=body.source_title,
+            source_url=body.source_url,
+            source_transcript=body.source_transcript,
+            source_beats=body.source_beats,
+            top_comments=body.top_comments,
+            strategy=body.strategy,
+            new_angle_note=body.new_angle_note,
+            target_seconds=body.target_seconds,
+        )
+    except ResearchError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+class CheckOriginalityRequest(BaseModel):
+    source_transcript: str = Field(default="", max_length=24000)
+    scenes: list[dict[str, Any]] = Field(min_length=1, max_length=120)
+
+
+@app.post("/api/research/check-originality")
+def api_research_check_originality(body: CheckOriginalityRequest):
+    return compute_originality_report(body.source_transcript, body.scenes)
+
+
+class RewriteSceneRequest(BaseModel):
+    source_transcript: str = Field(min_length=10, max_length=24000)
+    scene: dict[str, Any]
+    instruction: str = Field(default="", max_length=600)
+
+
+@app.post("/api/research/rewrite-scene")
+def api_research_rewrite_scene(body: RewriteSceneRequest):
+    try:
+        return rewrite_single_scene_for_originality(
+            source_transcript=body.source_transcript,
+            scene=body.scene,
+            instruction=body.instruction,
+        )
+    except ResearchError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+class RewriteToProjectRequest(BaseModel):
+    rewrite: dict[str, Any]
+    originality: dict[str, Any] | None = None
+    source_title: str = Field(default="", max_length=300)
+    source_url: str = Field(default="", max_length=300)
+    strategy: str = Field(default="dialogue_duo", max_length=60)
+
+
+@app.post("/api/research/rewrite-to-project")
+def api_research_rewrite_to_project(body: RewriteToProjectRequest):
+    try:
+        return create_project_from_rewrite(body.model_dump())
+    except ResearchError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+# ---- Projects & AI Production ----
 
 @app.get("/api/projects")
 def api_list_projects():
@@ -263,13 +623,178 @@ def api_list_projects():
 
 @app.post("/api/projects")
 def api_create_project(body: ProjectCreate):
-    data = body.model_dump()
-    return create_project(data)
+    return create_project(body.model_dump())
 
 
 @app.post("/api/projects/demo")
 def api_create_demo_project():
     return create_demo_project()
+
+
+class ProjectAutofillRequest(BaseModel):
+    niche: str = Field(min_length=1, max_length=200)
+    seed_idea: str = Field(default="", max_length=400)
+    aspect: Literal["16:9", "9:16"] | None = None
+    target_seconds: int | None = Field(default=None, ge=15, le=3600)
+    preset_id: str = Field(default="", max_length=60)
+    auto_create: bool = False
+    bypass_cache: bool = False
+
+
+@app.post("/api/projects/ai-autofill")
+def api_ai_autofill_project(body: ProjectAutofillRequest):
+    niche_txt = body.niche.strip()
+    seed_txt = body.seed_idea.strip()
+    preset_hint = f"\n- Preset kênh tham khảo: {body.preset_id}" if body.preset_id.strip() else ""
+    aspect_hint = (
+        f"\n- BẮT BUỘC giữ aspect: {body.aspect}"
+        if body.aspect
+        else ""
+    )
+    duration_hint = (
+        f"\n- BẮT BUỘC mục tiêu thời lượng video (`target_seconds`): {body.target_seconds} giây (~{max(1, round(body.target_seconds / 60))} phút)"
+        if body.target_seconds
+        else ""
+    )
+    prompt = (
+        "Bạn là Giám đốc Sáng tạo kênh YouTube thị trường Nhật Bản.\n"
+        "Creator chỉ chọn CHỦ ĐỀ / NGÁCH bên dưới. Hãy nghĩ ra MỘT dự án video hoàn chỉnh, mới lạ, hấp dẫn khán giả Nhật (CTR cao, giữ chân tốt) và trả về CHỈ MỘT JSON hợp lệ khớp schema:\n"
+        "{\n"
+        '  "title": "Tên dự án ngắn gọn dễ quản lý (tiếng Việt, kèm góc nhìn cụ thể)",\n'
+        '  "topic": "Ý tưởng chi tiết 2-4 câu: hook gây tò mò, nỗi đau/câu hỏi người Nhật quan tâm và giá trị rút ra",\n'
+        '  "channel_name": "Tên kênh tiếng Nhật ấn tượng (vd: ココロと脳の研究所)",\n'
+        '  "style_preset": "psychology_office | science_weather | storytelling | tech_business | custom",\n'
+        '  "visual_mode": "hybrid",\n'
+        '  "renderer_mode": "v2_template",\n'
+        '  "aspect": "16:9 hoặc 9:16",\n'
+        '  "target_seconds": 180,\n'
+        '  "dialogue_mode": "single hoặc duo",\n'
+        '  "style_bible": "English visual style prompt for consistent anime/3D editorial art, no embedded text",\n'
+        '  "source_notes": "Gợi ý hướng dẫn chứng / nghiên cứu hoặc ví dụ thực tế Nhật Bản"\n'
+        "}\n\n"
+        f"- Chủ đề / Ngách được chọn: {niche_txt}\n"
+        + (f"- Ý tưởng gợi ý thêm từ creator: {seed_txt}\n" if seed_txt else "")
+        + preset_hint
+        + aspect_hint
+        + duration_hint
+    )
+    provider = resolve_provider_for_role("script")
+    try:
+        res = provider.generate_structured(
+            stage="outline",
+            prompt=prompt,
+            schema_cls=ProjectIdeaSchema,
+            bypass_cache=body.bypass_cache,
+        )
+    except GeminiError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    idea = dict(res["data"])
+    if body.target_seconds is not None:
+        idea["target_seconds"] = int(body.target_seconds)
+    if body.aspect:
+        idea["aspect"] = body.aspect
+        if body.aspect == "9:16" and body.target_seconds is None and int(idea.get("target_seconds", 180)) > 90:
+            idea["target_seconds"] = 55
+
+    created_project = None
+    if body.auto_create:
+        speakers = [
+            {
+                "id": "main",
+                "name": "ケンジ",
+                "role": "host" if idea.get("dialogue_mode") == "duo" else "narrator",
+                "engine": "edge_tts",
+                "style_id": 3,
+                "voice_name": "ja-JP-KeitaNeural",
+                "speaker_label": "Edge Keita (Nam Nhật)",
+                "speed": 1.0,
+                "pitch": 0.0,
+                "intonation": 1.0,
+                "volume": 1.0,
+            }
+        ]
+        if idea.get("dialogue_mode") == "duo":
+            speakers.append(
+                {
+                    "id": "assistant",
+                    "name": "ミサキ",
+                    "role": "assistant",
+                    "engine": "edge_tts",
+                    "style_id": 2,
+                    "voice_name": "ja-JP-NanamiNeural",
+                    "speaker_label": "Edge Nanami (Nữ Nhật)",
+                    "speed": 1.0,
+                    "pitch": 0.0,
+                    "intonation": 1.0,
+                    "volume": 1.0,
+                }
+            )
+        proj_payload = ProjectCreate(
+            title=idea["title"],
+            topic=idea["topic"],
+            channel_name=idea["channel_name"],
+            style_preset=idea["style_preset"],
+            visual_mode=idea["visual_mode"],
+            renderer_mode=idea["renderer_mode"],
+            style_bible=idea["style_bible"],
+            aspect=idea["aspect"],
+            target_seconds=int(idea["target_seconds"]),
+            source_notes=idea.get("source_notes", ""),
+            speakers=speakers,
+        )
+        created_project = create_project(proj_payload.model_dump())
+
+    return {
+        "idea": idea,
+        "project": created_project,
+        "meta": {
+            "cached": res["cached"],
+            "model": res["model"],
+            "input_tokens": res["input_tokens"],
+            "output_tokens": res["output_tokens"],
+        },
+    }
+
+
+class AutopilotStartRequest(BaseModel):
+    niche: str = Field(min_length=1, max_length=200)
+    seed_idea: str = Field(default="", max_length=400)
+    aspect: Literal["16:9", "9:16"] | None = None
+    target_seconds: int | None = Field(default=None, ge=15, le=3600)
+    preset_id: str = Field(default="", max_length=60)
+    quality: Literal["draft_720p", "standard_1080p", "high_1080p"] = "standard_1080p"
+    visual_strategy: Literal["template_only", "ai_images"] = "template_only"
+    voice_mode: Literal["edge_tts", "macos_say", "project"] = "edge_tts"
+    include_shorts: bool = False
+    bypass_cache: bool = False
+
+
+class AutopilotResumeRequest(BaseModel):
+    quality: Literal["draft_720p", "standard_1080p", "high_1080p"] = "standard_1080p"
+    visual_strategy: Literal["template_only", "ai_images"] = "template_only"
+    voice_mode: Literal["edge_tts", "macos_say", "project"] = "edge_tts"
+    include_shorts: bool = False
+    resume: bool = True
+    bypass_cache: bool = False
+
+
+@app.post("/api/autopilot/start")
+def api_start_autopilot(body: AutopilotStartRequest):
+    try:
+        return start_autopilot_from_topic(body.model_dump())
+    except AutopilotError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/autopilot")
+def api_run_project_autopilot(project_id: str, body: AutopilotResumeRequest | None = None):
+    project = _require_project(project_id)
+    try:
+        job = enqueue_project_autopilot(project_id, body.model_dump() if body else {})
+        return {"project": get_project(project_id) or project, "job": job}
+    except AutopilotError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @app.get("/api/projects/{project_id}")
@@ -340,20 +865,21 @@ def api_script_to_storyboard(project_id: str):
     script = project.get("script")
     if not script or not script.get("scenes"):
         raise HTTPException(status_code=400, detail="Chưa có kịch bản để chuyển sang phân cảnh.")
-    scenes = [
-        _default_scene_from_script(item, idx, project)
-        for idx, item in enumerate(script["scenes"])
-    ]
+    scenes = [_default_scene_from_script(item, idx, project) for idx, item in enumerate(script["scenes"])]
     storyboard = Demo.model_validate(
         {
             "schema_version": 1,
             "fps": 30,
             "aspect": project.get("aspect", "16:9"),
+            "renderer_mode": project.get("renderer_mode", "v2_template"),
+            "style_bible": project.get("style_bible", ""),
             "palette": project.get("palette"),
             "channel_name": project.get("channel_name"),
             "bgm_asset_id": project.get("bgm_asset_id"),
             "bgm_volume": project.get("bgm_volume", 0.14),
             "burn_subtitles": project.get("burn_subtitles", True),
+            "auto_sfx": True,
+            "show_progress_bar": True,
             "scenes": scenes,
         }
     ).model_dump()
@@ -380,7 +906,7 @@ def api_ai_generate(project_id: str, stage: Stage, body: AiGenerateRequest | Non
     if body and body.extra_instruction.strip():
         prompt_text += f"\n--- YÊU CẦU BỔ SUNG CỦA CREATOR ---\n{body.extra_instruction.strip()}\n"
 
-    provider = GeminiProvider()
+    provider = resolve_provider_for_role(stage_to_role(stage))
     try:
         res = provider.generate_structured(
             stage=stage,
@@ -404,6 +930,271 @@ def api_ai_generate(project_id: str, stage: Stage, body: AiGenerateRequest | Non
     }
 
 
+class SceneImageRequest(BaseModel):
+    prompt_override: str | None = Field(default=None, max_length=800)
+    kind: Literal["background", "tachie"] = "background"
+    bypass_cache: bool = False
+
+
+@app.post("/api/projects/{project_id}/scenes/{scene_id}/generate-image")
+def api_generate_scene_image(project_id: str, scene_id: str, body: SceneImageRequest | None = None):
+    project = _require_project(project_id)
+    _check_id(scene_id, "scene_id")
+    storyboard = project.get("storyboard")
+    if not storyboard or not storyboard.get("scenes"):
+        raise HTTPException(status_code=400, detail="Dự án chưa có Storyboard.")
+
+    target_scene = next((s for s in storyboard["scenes"] if s["scene_id"] == scene_id), None)
+    if not target_scene:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy cảnh {scene_id}.")
+
+    prompt_txt = (body.prompt_override if body and body.prompt_override else None) or target_scene.get("image_prompt") or target_scene.get("narration_ja")
+    kind = body.kind if body else "background"
+    try:
+        res = generate_image_asset(
+            prompt=prompt_txt,
+            style_bible=project.get("style_bible") or storyboard.get("style_bible") or "",
+            aspect=storyboard.get("aspect", project.get("aspect", "16:9")),
+            kind=kind,
+            name=f"{project['title'][:28]} · {scene_id}",
+            bypass_cache=bool(body and body.bypass_cache),
+        )
+    except GeminiError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    asset_id = res["asset"]["id"]
+    if kind == "background":
+        target_scene["background_asset_id"] = asset_id
+    elif target_scene.get("characters"):
+        target_scene["characters"][0]["rig_id"] = "tachie_v1"
+        target_scene["characters"][0]["sprite_asset_id"] = asset_id
+
+    updated = update_project(project_id, {"storyboard": storyboard})
+    return {"project": updated, "asset": res["asset"], "cached": res["cached"], "model": res["model"]}
+
+
+class GenerateSceneCodeRequest(BaseModel):
+    mode: Literal["html", "three"] = "html"
+    instruction: str = Field(default="", max_length=1500)
+    bypass_cache: bool = False
+
+
+class AutoDirectRequest(BaseModel):
+    intensity: Literal["balanced", "cinematic"] = "cinematic"
+
+
+@app.post("/api/projects/{project_id}/ai/longform-script")
+def api_ai_longform_script(project_id: str, body: AiGenerateRequest | None = None):
+    _require_project(project_id)
+    try:
+        return generate_longform_script_by_chapters(
+            project_id=project_id,
+            extra_instruction=body.extra_instruction if body else "",
+            bypass_cache=bool(body and body.bypass_cache),
+        )
+    except LongformError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/ai/longform-storyboard")
+def api_ai_longform_storyboard(project_id: str, body: AiGenerateRequest | None = None):
+    _require_project(project_id)
+    try:
+        return generate_longform_storyboard_by_chapters(
+            project_id=project_id,
+            extra_instruction=body.extra_instruction if body else "",
+            bypass_cache=bool(body and body.bypass_cache),
+        )
+    except LongformError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/storyboard/auto-direct")
+def api_auto_direct_storyboard(project_id: str, body: AutoDirectRequest | None = None):
+    _require_project(project_id)
+    try:
+        return auto_direct_storyboard(
+            project_id=project_id,
+            intensity=body.intensity if body else "cinematic",
+        )
+    except LongformError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/scenes/{scene_id}/generate-code")
+def api_generate_scene_code(project_id: str, scene_id: str, body: GenerateSceneCodeRequest | None = None):
+    _require_project(project_id)
+    _check_id(scene_id, "scene_id")
+    payload = body or GenerateSceneCodeRequest()
+    try:
+        return generate_custom_scene_code(
+            project_id=project_id,
+            scene_id=scene_id,
+            mode=payload.mode,
+            instruction=payload.instruction,
+            bypass_cache=payload.bypass_cache,
+        )
+    except CodeSceneError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/generate-images")
+def api_generate_missing_images(project_id: str):
+    project = _require_project(project_id)
+    storyboard = project.get("storyboard")
+    if not storyboard or not storyboard.get("scenes"):
+        raise HTTPException(status_code=400, detail="Dự án chưa có Storyboard.")
+
+    generated = 0
+    for scene in storyboard["scenes"]:
+        if scene.get("background_asset_id") or scene.get("video_asset_id"):
+            continue
+        prompt_txt = scene.get("image_prompt") or scene.get("narration_ja")
+        try:
+            res = generate_image_asset(
+                prompt=prompt_txt,
+                style_bible=project.get("style_bible") or storyboard.get("style_bible") or "",
+                aspect=storyboard.get("aspect", project.get("aspect", "16:9")),
+                kind="background",
+                name=f"{project['title'][:28]} · {scene['scene_id']}",
+            )
+            scene["background_asset_id"] = res["asset"]["id"]
+            generated += 1
+        except GeminiError as exc:
+            if generated == 0:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+            break
+
+    updated = update_project(project_id, {"storyboard": storyboard})
+    return {"project": updated, "generated": generated}
+
+
+class GenerateSceneVideoRequest(BaseModel):
+    provider: Literal["veo", "kenburns", "comfyui", "fal_video", "fal_lipsync"] = "kenburns"
+    prompt_override: str | None = Field(default=None, max_length=1000)
+    fal_model: str | None = Field(default=None, max_length=120)
+    comfyui_workflow: str | None = Field(default=None, max_length=60)
+    use_first_frame: bool = True
+    bypass_cache: bool = False
+    sync: bool = False
+
+
+@app.post("/api/projects/{project_id}/scenes/{scene_id}/generate-video")
+def api_generate_scene_video(project_id: str, scene_id: str, body: GenerateSceneVideoRequest | None = None):
+    project = _require_project(project_id)
+    _check_id(scene_id, "scene_id")
+    storyboard = project.get("storyboard")
+    if not storyboard or not storyboard.get("scenes"):
+        raise HTTPException(status_code=400, detail="Dự án chưa có Storyboard.")
+    scene = next((sc for sc in storyboard["scenes"] if sc["scene_id"] == scene_id), None)
+    if not scene:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy cảnh {scene_id}.")
+
+    req = body or GenerateSceneVideoRequest()
+    if req.provider == "kenburns" and req.sync:
+        fps = int(storyboard.get("fps", 30))
+        dur_sec = max(2.0, min(25.0, int(scene.get("duration_frames", 150)) / fps))
+        aspect: Literal["16:9", "9:16"] = "9:16" if (storyboard.get("aspect") or project.get("aspect")) == "9:16" else "16:9"
+        ref_id = scene.get("reference_image_asset_id") or scene.get("background_asset_id")
+        ref_asset = get_asset(ref_id) if ref_id else None
+        ref_path = Path(ref_asset["path"]) if ref_asset and Path(ref_asset["path"]).is_file() else None
+        try:
+            res = generate_kenburns_video_asset(
+                image_path=ref_path,
+                duration_sec=dur_sec,
+                fps=fps,
+                aspect=aspect,
+                camera_motion=str(scene.get("camera_motion") or "zoom_in"),
+                name=f"{scene_id} Ken Burns",
+                bypass_cache=req.bypass_cache,
+            )
+            updated = attach_video_to_scene(project_id, scene_id, res["asset"]["id"], visual_source="ai_image_motion")
+            return {"mode": "sync", "project": updated, "asset": res["asset"], "cached": res["cached"]}
+        except VideoGenError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    job = enqueue_video_gen_job(
+        project_id,
+        {
+            "provider": req.provider,
+            "scene_ids": [scene_id],
+            "prompt_override": req.prompt_override,
+            "fal_model": req.fal_model,
+            "comfyui_workflow": req.comfyui_workflow,
+            "use_first_frame": req.use_first_frame,
+            "bypass_cache": req.bypass_cache,
+        },
+    )
+    return {"mode": "async", "job": job}
+
+
+class BatchGenerateVideosRequest(BaseModel):
+    provider: Literal["veo", "kenburns", "comfyui", "fal_video", "fal_lipsync"] = "kenburns"
+    scene_ids: list[str] | None = None
+    fal_model: str | None = Field(default=None, max_length=120)
+    comfyui_workflow: str | None = Field(default=None, max_length=60)
+    use_first_frame: bool = True
+    bypass_cache: bool = False
+
+
+@app.post("/api/projects/{project_id}/generate-videos")
+def api_generate_batch_videos(project_id: str, body: BatchGenerateVideosRequest | None = None):
+    project = _require_project(project_id)
+    storyboard = project.get("storyboard")
+    if not storyboard or not storyboard.get("scenes"):
+        raise HTTPException(status_code=400, detail="Dự án chưa có Storyboard.")
+    req = body or BatchGenerateVideosRequest()
+    return enqueue_video_gen_job(
+        project_id,
+        {
+            "provider": req.provider,
+            "scene_ids": req.scene_ids,
+            "fal_model": req.fal_model,
+            "comfyui_workflow": req.comfyui_workflow,
+            "use_first_frame": req.use_first_frame,
+            "bypass_cache": req.bypass_cache,
+        },
+    )
+
+
+class PexelsSearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=200)
+    aspect: Literal["16:9", "9:16"] = "16:9"
+    per_page: int = Field(default=8, ge=1, le=15)
+
+
+@app.post("/api/media/pexels/search")
+def api_search_pexels_videos(body: PexelsSearchRequest):
+    try:
+        return {"videos": search_pexels_videos(body.query, aspect=body.aspect, per_page=body.per_page)}
+    except VideoGenError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+class ImportStockVideoRequest(BaseModel):
+    download_url: str = Field(min_length=8, max_length=800)
+    title: str = Field(default="Pexels B-roll", max_length=120)
+    author: str = Field(default="", max_length=120)
+    pexels_id: int | str = ""
+
+
+@app.post("/api/projects/{project_id}/scenes/{scene_id}/import-stock-video")
+def api_import_stock_video(project_id: str, scene_id: str, body: ImportStockVideoRequest):
+    _require_project(project_id)
+    _check_id(scene_id, "scene_id")
+    try:
+        asset = import_pexels_video_asset(
+            body.download_url,
+            title=body.title,
+            author=body.author,
+            pexels_id=body.pexels_id,
+        )
+        updated = attach_video_to_scene(project_id, scene_id, asset["id"], visual_source="stock_broll")
+        return {"project": updated, "asset": asset}
+    except VideoGenError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
 @app.post("/api/projects/{project_id}/qc/local")
 def api_local_qc(project_id: str):
     project = _require_project(project_id)
@@ -419,14 +1210,31 @@ def api_local_qc(project_id: str):
     return {"project": updated, "review": review}
 
 
+# ---- TTS & SFX ----
+
+@app.get("/api/sfx/presets")
+def api_sfx_presets():
+    return {"presets": SFX_PRESETS}
+
+
+@app.get("/api/sfx/presets/{preset_name}.wav")
+def api_get_sfx_preset(preset_name: str):
+    _check_id(preset_name, "preset_name")
+    path = ensure_sfx_preset(preset_name)
+    if not path:
+        raise HTTPException(status_code=404, detail="Không tìm thấy SFX preset.")
+    return FileResponse(path, media_type="audio/wav")
+
+
 @app.get("/api/tts/speakers")
 def api_tts_speakers(engine: Literal["voicevox", "aivisspeech"] = "voicevox"):
     return fetch_speakers(engine)
 
 
 class TtsPreviewRequest(BaseModel):
-    engine: Literal["voicevox", "aivisspeech"] = "voicevox"
+    engine: Literal["edge_tts", "voicevox", "aivisspeech", "gemini_tts", "elevenlabs", "macos_say"] = "edge_tts"
     style_id: int = Field(default=3, ge=0, le=100000)
+    voice_name: str = Field(default="Kore", max_length=80)
     text_ja: str = Field(min_length=1, max_length=600)
     reading_ja: str | None = None
     reading_dict: dict[str, str] | None = None
@@ -434,6 +1242,8 @@ class TtsPreviewRequest(BaseModel):
     pitch: float = Field(default=0.0, ge=-0.15, le=0.15)
     intonation: float = Field(default=1.0, ge=0.0, le=2.0)
     volume: float = Field(default=1.0, ge=0.0, le=2.0)
+    emotion: str = Field(default="neutral", max_length=40)
+    style_prompt: str = Field(default="", max_length=200)
 
 
 @app.post("/api/tts/preview")
@@ -442,6 +1252,7 @@ def api_tts_preview(body: TtsPreviewRequest):
         wav_bytes, _ = synthesize_tts(
             engine=body.engine,
             style_id=body.style_id,
+            voice_name=body.voice_name,
             text_ja=body.text_ja,
             reading_ja=body.reading_ja,
             reading_dict=body.reading_dict,
@@ -449,6 +1260,8 @@ def api_tts_preview(body: TtsPreviewRequest):
             pitch=body.pitch,
             intonation=body.intonation,
             volume=body.volume,
+            style_prompt=body.style_prompt,
+            emotion=body.emotion,
         )
         return Response(content=wav_bytes, media_type="audio/wav")
     except TTSError as exc:
@@ -474,22 +1287,26 @@ async def api_upload_scene_audio(
     scene_id: str,
     request: Request,
     filename: str = Query(default="voice.wav", max_length=120),
+    denoise: bool = Query(default=False),
 ):
     project = _require_project(project_id)
     _check_id(scene_id, "scene_id")
     raw = await request.body()
     if not raw or len(raw) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=400, detail="File audio rỗng hoặc vượt quá 50MB.")
+        raise HTTPException(status_code=400, detail="File audio rỗng hoặc vượt quá 100MB.")
     storyboard = project.get("storyboard")
     if not storyboard or not storyboard.get("scenes"):
         raise HTTPException(status_code=400, detail="Dự án chưa có Storyboard.")
 
     ext = Path(filename).suffix.lower() or ".wav"
-    if ext not in {".wav", ".mp3", ".m4a", ".ogg", ".flac", ".aac"}:
-        raise HTTPException(status_code=400, detail="Định dạng audio không hỗ trợ (chỉ hỗ trợ wav/mp3/m4a/ogg/flac).")
+    if ext not in {".wav", ".mp3", ".m4a", ".ogg", ".flac", ".aac", ".webm"}:
+        raise HTTPException(status_code=400, detail="Định dạng audio không hỗ trợ (hỗ trợ wav/mp3/m4a/ogg/flac/webm).")
 
     try:
-        wav_bytes, dur_ms = normalize_audio_to_pcm_wav(raw, ext)
+        if denoise:
+            wav_bytes, dur_ms = clean_recorded_audio_to_pcm_wav(raw, ext, denoise=True)
+        else:
+            wav_bytes, dur_ms = normalize_audio_to_pcm_wav(raw, ext)
     except TTSError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
@@ -543,6 +1360,8 @@ def api_get_scene_audio(project_id: str, scene_id: str):
     return FileResponse(wav_path, media_type="audio/wav")
 
 
+# ---- Assets ----
+
 @app.get("/api/assets")
 def api_list_assets(kind: str | None = None):
     return {"assets": list_assets(kind=kind)}
@@ -551,7 +1370,7 @@ def api_list_assets(kind: str | None = None):
 @app.post("/api/assets")
 async def api_upload_asset(
     request: Request,
-    kind: Literal["background", "tachie", "bgm", "sfx"] = Query(...),
+    kind: Literal["background", "tachie", "bgm", "sfx", "video_clip", "model_3d"] = Query(...),
     name: str = Query(..., min_length=1, max_length=120),
     filename: str = Query(default="asset.png", max_length=120),
     credit: str = Query(default="", max_length=200),
@@ -560,18 +1379,33 @@ async def api_upload_asset(
 ):
     raw = await request.body()
     if not raw or len(raw) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=400, detail="File rỗng hoặc vượt quá giới hạn 50MB.")
+        raise HTTPException(status_code=400, detail="File rỗng hoặc vượt quá giới hạn 100MB.")
 
     ext = Path(filename).suffix.lower()
     allowed_images = {".png", ".jpg", ".jpeg", ".webp"}
     allowed_audio = {".wav", ".mp3", ".m4a", ".ogg", ".flac"}
+    allowed_video = {".mp4", ".mov", ".webm"}
+    allowed_models = {".glb", ".gltf"}
+    dur_ms = None
+
     if kind in {"background", "tachie"}:
         if ext not in allowed_images:
             raise HTTPException(status_code=400, detail="Ảnh nền/Tachie chỉ hỗ trợ PNG, JPG, WEBP.")
         mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}[ext]
         out_bytes = raw
         out_ext = ext
-        dur_ms = None
+    elif kind == "video_clip":
+        if ext not in allowed_video:
+            raise HTTPException(status_code=400, detail="Video clip chỉ hỗ trợ MP4, MOV, WEBM.")
+        mime = {".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm"}[ext]
+        out_bytes = raw
+        out_ext = ext
+    elif kind == "model_3d":
+        if ext not in allowed_models:
+            raise HTTPException(status_code=400, detail="Mô hình 3D chỉ hỗ trợ .glb hoặc .gltf.")
+        mime = "model/gltf-binary" if ext == ".glb" else "model/gltf+json"
+        out_bytes = raw
+        out_ext = ext
     else:
         if ext not in allowed_audio:
             raise HTTPException(status_code=400, detail="BGM/SFX chỉ hỗ trợ WAV, MP3, M4A, OGG, FLAC.")
@@ -583,7 +1417,6 @@ async def api_upload_asset(
             out_bytes = raw
             out_ext = ext
             mime = "audio/mpeg" if ext == ".mp3" else "audio/wav"
-            dur_ms = None
 
     asset_id = f"ast_{uuid.uuid4().hex[:10]}"
     out_path = get_assets_dir() / f"{asset_id}{out_ext}"
@@ -626,8 +1459,12 @@ def api_delete_asset(asset_id: str):
     return {"deleted": True}
 
 
+# ---- Render & Export ----
+
 class RenderRequest(BaseModel):
     aspect: Literal["16:9", "9:16"] | None = None
+    renderer_mode: Literal["v1_canvas", "v2_template"] | None = None
+    quality: Literal["draft_720p", "standard_1080p", "high_1080p"] = "standard_1080p"
     scene_ids: list[str] | None = None
     burn_subtitles: bool | None = None
 
@@ -642,6 +1479,7 @@ def api_enqueue_render(project_id: str, body: RenderRequest | None = None):
 
 
 class ThumbnailRequest(BaseModel):
+    preset: Literal["impact_yellow", "split_vs", "magazine_clean", "shock_red", "manga_pop"] = "impact_yellow"
     top_line: str = Field(default="", max_length=40)
     main_line: str = Field(default="", max_length=40)
     sub_line: str = Field(default="", max_length=60)
@@ -681,7 +1519,10 @@ def api_get_job(job_id: str):
 @app.post("/api/jobs/{job_id}/cancel")
 def api_cancel_job(job_id: str):
     _check_id(job_id, "job_id")
-    job = cancel_render_job(job_id)
+    existing = get_job(job_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ.")
+    job = cancel_autopilot_job(job_id) if existing.get("kind") == "autopilot" else cancel_render_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ.")
     return job
@@ -691,6 +1532,40 @@ def api_cancel_job(job_id: str):
 def api_list_exports(project_id: str):
     _require_project(project_id)
     return {"exports": list_project_exports(project_id)}
+
+
+@app.get("/api/projects/{project_id}/export-remotion")
+def api_export_remotion_zip(project_id: str):
+    _require_project(project_id)
+    try:
+        zip_bytes = build_remotion_export_zip(project_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{project_id}-remotion.zip"'},
+    )
+
+
+class RemotionWorkspaceRequest(BaseModel):
+    open_folder: bool = False
+
+
+@app.post("/api/projects/{project_id}/remotion-workspace")
+def api_materialize_remotion_workspace(project_id: str, body: RemotionWorkspaceRequest | None = None):
+    _require_project(project_id)
+    try:
+        res = materialize_remotion_workspace(project_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if body and body.open_folder:
+        system = platform.system()
+        if system == "Darwin":
+            subprocess.Popen(["open", res["path"]])
+        elif system == "Windows":
+            subprocess.Popen(["explorer", res["path"]])
+    return res
 
 
 @app.get("/api/projects/{project_id}/exports/{job_id}/{filename}")

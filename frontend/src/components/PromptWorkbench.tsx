@@ -1,14 +1,14 @@
 import { Check, ClipboardCopy, Sparkles, Upload } from 'lucide-react'
 import { useState } from 'react'
 import { api } from '../api'
-import type { Project, Stage } from '../studioTypes'
+import { aiModeBadge, isAiActive, type AiMode, type Project, type Stage } from '../studioTypes'
 import { Button } from './ui/button'
 
 interface Props {
   project: Project
   stage: Stage
   title: string
-  aiMode: 'OFFLINE' | 'GEMINI'
+  aiMode: AiMode
   onProjectUpdate: (project: Project) => void
 }
 
@@ -96,13 +96,13 @@ export function PromptWorkbench({ project, stage, title, aiMode, onProjectUpdate
         <div className="flex flex-wrap items-center gap-2">
           <Button
             size="sm"
-            disabled={busy || aiMode !== 'GEMINI'}
+            disabled={busy || !isAiActive(aiMode)}
             onClick={() => handleGenerateAi(false)}
           >
             <Sparkles size={14} />
-            {busy ? 'Đang tạo...' : aiMode === 'GEMINI' ? 'Tạo bằng Gemini' : 'Bật Gemini ở Cài đặt'}
+            {busy ? 'Đang tạo...' : isAiActive(aiMode) ? `Tạo bằng ${aiModeBadge(aiMode)}` : 'Bật CLI hoặc Gemini ở Cài đặt'}
           </Button>
-          {aiMode === 'GEMINI' && (
+          {isAiActive(aiMode) && (
             <Button size="sm" variant="outline" disabled={busy} onClick={() => handleGenerateAi(true)}>
               Tạo lại mới
             </Button>
@@ -125,8 +125,8 @@ export function PromptWorkbench({ project, stage, title, aiMode, onProjectUpdate
       {errorMsg && (
         <div className="space-y-2 rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-600 dark:text-red-400">
           <p>{errorMsg}</p>
-          {aiMode !== 'GEMINI' && (
-            <a href="#settings" className="inline-block underline">Mở Cài đặt để nhập GEMINI_API_KEY</a>
+          {!isAiActive(aiMode) && (
+            <a href="#settings" className="inline-block underline">Mở Cài đặt để bật CLI Agent (agy/claude/codex) hoặc GEMINI_API_KEY</a>
           )}
         </div>
       )}

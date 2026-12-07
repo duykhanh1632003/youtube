@@ -1,9 +1,18 @@
 import { Download, Image as ImageIcon } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
-import { drawThumbnail } from '../../../renderer/draw'
+import { useMemo, useState } from 'react'
+import { renderThumbnailV2Html } from '../../../renderer/v2/thumbnail'
+import type { ThumbnailPreset } from '../../../renderer/types'
 import { api } from '../api'
 import type { AssetItem, Project } from '../studioTypes'
 import { Button } from './ui/button'
+
+const PRESETS: { id: ThumbnailPreset; label: string }[] = [
+  { id: 'impact_yellow', label: 'Impact Vàng Đen (Phổ biến nhất)' },
+  { id: 'split_vs', label: 'Chia đôi Đỏ/Xanh (So sánh)' },
+  { id: 'shock_red', label: 'Shock Đỏ Vàng (Cảnh báo / Bí mật)' },
+  { id: 'magazine_clean', label: 'Tạp chí Sáng (Kiến thức sạch)' },
+  { id: 'manga_pop', label: 'Manga Pop (Đường tốc độ 集中線)' },
+]
 
 interface Props {
   project: Project
@@ -13,48 +22,36 @@ interface Props {
 
 export function ThumbnailStudio({ project, assets, onProjectUpdate }: Props) {
   const thumb = project.seo?.thumbnail
+  const [preset, setPreset] = useState<ThumbnailPreset>(thumb?.preset ?? 'impact_yellow')
   const [topLine, setTopLine] = useState(thumb?.top_line ?? project.channel_name)
   const [mainLine, setMainLine] = useState(thumb?.main_line ?? 'テーマ解説')
   const [subLine, setSubLine] = useState(thumb?.sub_line ?? '3分でわかる本質')
   const [accentColor, setAccentColor] = useState(thumb?.accent_color ?? project.palette.accent ?? '#F5C518')
   const [bgId, setBgId] = useState<string>(thumb?.background_asset_id ?? '')
   const [charId, setCharId] = useState<string>(thumb?.character_asset_id ?? '')
-  const [images, setImages] = useState<Record<string, HTMLImageElement>>({})
   const [exporting, setExporting] = useState(false)
-  const canvasRef = useRef<HTMLCanvasElement>(null)
 
-  useEffect(() => {
-    const imgs = assets.filter(a => a.kind === 'background' || a.kind === 'tachie')
-    Promise.all(
-      imgs.map(
-        a =>
-          new Promise<[string, HTMLImageElement] | null>(resolve => {
-            const img = new Image()
-            img.onload = () => resolve([a.id, img])
-            img.onerror = () => resolve(null)
-            img.src = `/api/assets/${a.id}/file`
-          }),
-      ),
-    ).then(entries => {
-      const map: Record<string, HTMLImageElement> = {}
-      for (const e of entries) if (e) map[e[0]] = e[1]
-      setImages(map)
-    })
+  const assetUrls = useMemo(() => {
+    const m: Record<string, string> = {}
+    for (const a of assets) m[a.id] = `/api/assets/${a.id}/file`
+    return m
   }, [assets])
 
-  useEffect(() => {
-    const ctx = canvasRef.current?.getContext('2d')
-    if (!ctx) return
-    drawThumbnail(ctx, {
-      top_line: topLine,
-      main_line: mainLine,
-      sub_line: subLine,
-      accent_color: accentColor,
-      channel_name: project.channel_name,
-      background_asset_id: bgId || null,
-      character_asset_id: charId || null,
-    }, images)
-  }, [topLine, mainLine, subLine, accentColor, bgId, charId, project.channel_name, images])
+  const previewHtml = useMemo(() => {
+    return renderThumbnailV2Html(
+      {
+        preset,
+        top_line: topLine,
+        main_line: mainLine,
+        sub_line: subLine,
+        accent_color: accentColor,
+        channel_name: project.channel_name,
+        background_asset_id: bgId || null,
+        character_asset_id: charId || null,
+      },
+      assetUrls,
+    )
+  }, [preset, topLine, mainLine, subLine, accentColor, project.channel_name, bgId, charId, assetUrls])
 
   const handleSaveAndDownload = async () => {
     setExporting(true)
@@ -64,6 +61,7 @@ export function ThumbnailStudio({ project, assets, onProjectUpdate }: Props) {
         description_ja: project.seo?.description_ja ?? project.topic,
         tags_ja: project.seo?.tags_ja ?? [],
         thumbnail: {
+          preset,
           top_line: topLine,
           main_line: mainLine,
           sub_line: subLine,
@@ -92,7 +90,7 @@ export function ThumbnailStudio({ project, assets, onProjectUpdate }: Props) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <ImageIcon size={18} />
-          <h3 className="font-semibold">Thumbnail Studio (1280×720 chuẩn YouTube Nhật)</h3>
+          <h3 className="font-semibold">Thumbnail Studio v2 (1280×720 chuẩn CTR Nhật)</h3>
         </div>
         <Button size="sm" disabled={exporting} onClick={handleSaveAndDownload}>
           <Download size={14} /> {exporting ? 'Đang xuất PNG...' : 'Lưu & Tải thumbnail.png'}
@@ -100,8 +98,19 @@ export function ThumbnailStudio({ project, assets, onProjectUpdate }: Props) {
       </div>
 
       <div className="grid gap-4 lg:grid-cols-[1fr_20rem]">
-        <canvas ref={canvasRef} width={640} height={360} className="w-full rounded-xl border border-border bg-muted" />
+        <div className="relative overflow-hidden rounded-xl border border-border bg-black" style={{ width: '576px', height: '324px', maxWidth: '100%' }}>
+          <div
+            style={{ width: '1280px', height: '720px', transform: 'scale(0.45)', transformOrigin: 'top left', pointerEvents: 'none' }}
+            dangerouslySetInnerHTML={{ __html: previewHtml }}
+          />
+        </div>
         <div className="space-y-2.5 text-xs">
+          <label className="block space-y-1">
+            <span className="font-medium">Kiểu Thumbnail (Preset)</span>
+            <select value={preset} onChange={e => setPreset(e.target.value as ThumbnailPreset)} className="w-full rounded border border-border bg-background px-2 py-1.5 text-sm">
+              {PRESETS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+            </select>
+          </label>
           <label className="block space-y-1">
             <span className="font-medium">Dòng trên (Top line)</span>
             <input type="text" lang="ja" value={topLine} onChange={e => setTopLine(e.target.value)} className="w-full rounded border border-border bg-background px-2 py-1.5 text-sm" />
@@ -118,7 +127,7 @@ export function ThumbnailStudio({ project, assets, onProjectUpdate }: Props) {
             <label className="block space-y-1">
               <span className="font-medium">Ảnh nền</span>
               <select value={bgId} onChange={e => setBgId(e.target.value)} className="w-full rounded border border-border bg-background px-2 py-1.5">
-                <option value="">Gradient tối</option>
+                <option value="">Gradient preset</option>
                 {assets.filter(a => a.kind === 'background').map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
               </select>
             </label>

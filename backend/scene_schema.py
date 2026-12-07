@@ -1,14 +1,64 @@
 from math import floor
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-Motion = Literal["idle", "walk", "wave", "point", "talk", "think", "lie", "sit",
-                 "surprise", "look_up", "blink"]
+Motion = Literal[
+    "idle", "walk", "wave", "point", "talk", "think", "lie", "sit",
+    "surprise", "look_up", "blink",
+    "nod", "shake_head", "jump_cheer", "point_board", "think_pose",
+    "shock_recoil", "bow_jp", "angry_stomp",
+]
+CharacterEntrance = Literal[
+    "none", "slide_left", "slide_right", "pop_bounce", "drop_in",
+    "zoom_in", "fade_rise", "walk_in",
+]
+CharacterExit = Literal["none", "fade_out", "slide_left", "slide_right", "pop_out"]
+CharacterAura = Literal["none", "sweat", "bulb", "sparkle", "anger", "question", "heart"]
+CameraShot = Literal[
+    "auto", "wide", "medium", "closeup_left", "closeup_right",
+    "kenburns_drift", "impact_punch", "spotlight_speaker",
+]
 Emotion = Literal["neutral", "happy", "worried", "angry", "surprised", "thinking", "serious"]
 Background = Literal["bedroom_night", "office", "whiteboard", "meeting", "train", "izakaya"]
 PropId = Literal["bed", "alarm_clock", "thought_bubble", "laptop", "phone", "documents",
                  "coffee", "brain", "bulb", "question", "arrow", "chart", "experiment"]
+TemplateId = Literal[
+    "legacy_canvas",
+    "hook_impact",
+    "chapter_title",
+    "illustrated_story",
+    "dialogue_duo",
+    "comparison_ng_ok",
+    "bullet_reveal",
+    "big_stat_counter",
+    "manga_panels",
+    "quote_study",
+    "broll_cinematic",
+    "three_bar_chart",
+    "three_floating_cards",
+    "three_brain_network",
+    "three_data_globe",
+    "three_kinetic_stage",
+    "three_glb_showcase",
+    "custom_code_scene",
+]
+CustomCodeMode = Literal["html", "three"]
+TransitionType = Literal[
+    "cut",
+    "fade", "fadeblack", "fadewhite", "dissolve",
+    "smoothleft", "smoothright", "smoothup", "smoothdown",
+    "slideleft", "slideright",
+    "wipeleft", "wiperight", "wipeup", "wipedown",
+    "zoomin", "circleopen", "circlecrop", "radial", "diagtl", "pixelize", "hlslice",
+]
+FxTag = Literal["shuchusen", "sparkle", "rain", "bokeh", "shake", "vignette"]
+ReactionBadge = Literal["none", "bang", "question", "bulb", "sweat", "fire"]
+SfxPreset = Literal["none", "pop", "whoosh", "chime", "impact", "buzzer", "sparkle"]
+VisualSource = Literal["v2_template", "ai_image_motion", "ai_video", "stock_broll", "manual_clip"]
+CameraMotionPreset = Literal["auto", "zoom_in", "zoom_out", "pan_left", "pan_right", "dolly_cinematic", "static"]
+VideoFitMode = Literal["slow_fit", "pingpong", "loop", "trim"]
+
 Identifier = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
 AssetId = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")]
 Ratio = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
@@ -31,15 +81,30 @@ class Placement(Position):
 
 
 class Character(Placement):
-    rig_id: Literal["stickman_v1", "tachie_v1"] = "stickman_v1"
+    rig_id: Literal[
+        "stickman_v1",
+        "tachie_v1",
+        "anime_chibi",
+        "mascot_cat",
+        "business_flat",
+        "cyber_bot",
+        "custom_avatar",
+    ] = "stickman_v1"
     motion: Motion = "idle"
-    accessory: Literal["none", "tie", "glasses", "hair"] = "none"
+    accessory: Literal["none", "tie", "glasses", "hair", "headphones", "hat", "ribbon", "bowtie"] = "none"
     travel: Annotated[float, Field(ge=-1, le=1, allow_inf_nan=False)] = 0
     emotion: Emotion = "neutral"
     sprite_asset_id: AssetId | None = None
+    blink_asset_id: AssetId | None = None
+    mouth_open_asset_id: AssetId | None = None
+    custom_character_id: AssetId | None = None
+    avatar_config: dict[str, Any] | None = None
     speaker_id: Identifier | None = None
     facing: Literal["right", "left"] = "right"
     label: Annotated[str, Field(min_length=1, max_length=60)] | None = None
+    enter_motion: CharacterEntrance = "none"
+    exit_motion: CharacterExit = "none"
+    aura: CharacterAura = "none"
 
     @model_validator(mode="after")
     def validate_destination(self):
@@ -79,6 +144,9 @@ class DialogueLine(StrictModel):
     pause_ms: Annotated[int, Field(ge=0, le=5000)] = 350
     audio_asset_id: AssetId | None = None
     duration_ms: Annotated[int, Field(ge=0, le=600000)] | None = None
+    voice_style_prompt: Annotated[str, Field(max_length=200)] | None = None
+    speed: Annotated[float, Field(ge=0.5, le=2.0, allow_inf_nan=False)] | None = None
+    pitch: Annotated[float, Field(ge=-0.15, le=0.15, allow_inf_nan=False)] | None = None
 
 
 class SubtitleCue(StrictModel):
@@ -123,7 +191,7 @@ class Scene(StrictModel):
     camera: Camera = Field(default_factory=lambda: Camera(preset="static", strength=0))
     text: Annotated[list[TextCue], Field(max_length=12)] = Field(default_factory=list)
 
-    # Hybrid / Audio / Telop extensions (all optional for M1 backward compatibility)
+    # Hybrid / Audio / Telop extensions (optional for M1 backward compatibility)
     title_ja: Annotated[str, Field(max_length=120)] | None = None
     narration_vi: Annotated[str, Field(max_length=1600)] | None = None
     narration_reading_ja: Annotated[str, Field(max_length=1600)] | None = None
@@ -139,6 +207,40 @@ class Scene(StrictModel):
     subtitle_lines: Annotated[list[SubtitleCue], Field(max_length=60)] = Field(default_factory=list)
     audio_envelope: Annotated[list[Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]], Field(max_length=18000)] = Field(default_factory=list)
     image_prompt: Annotated[str, Field(max_length=800)] | None = None
+
+    # v2 Template Motion Engine extensions
+    template: TemplateId = "legacy_canvas"
+    transition: TransitionType = "cut"
+    transition_ms: Annotated[int, Field(ge=0, le=1500)] = 350
+    fx: Annotated[list[FxTag], Field(max_length=6)] = Field(default_factory=list)
+    reaction_badge: ReactionBadge = "none"
+    video_asset_id: AssetId | None = None
+    sfx_preset: SfxPreset = "none"
+    template_data: dict[str, Any] | None = None
+    beats: Annotated[list[dict[str, Any]], Field(max_length=24)] = Field(default_factory=list)
+
+    # v3 Scene Video Gen & Pro Dubbing extensions
+    visual_source: VisualSource = "v2_template"
+    video_prompt: Annotated[str, Field(max_length=1000)] | None = None
+    camera_motion: CameraMotionPreset = "auto"
+    video_fit_mode: VideoFitMode = "slow_fit"
+    reference_image_asset_id: AssetId | None = None
+    video_takes: Annotated[list[AssetId], Field(max_length=10)] = Field(default_factory=list)
+    voice_style_prompt: Annotated[str, Field(max_length=200)] | None = None
+
+    # v4 Three.js 3D & Kinetic Telop extensions
+    kinetic_telop: bool = True
+    keyword_highlights: Annotated[list[str], Field(max_length=12)] = Field(default_factory=list)
+    model_asset_id: AssetId | None = None
+    three_config: dict[str, Any] | None = None
+
+    # v5 AI Code-to-Scene extensions
+    custom_code_mode: CustomCodeMode = "html"
+    custom_code: Annotated[str, Field(max_length=16000)] | None = None
+
+    # v6 Cinema Camera Shot & Multi-BGM per scene/chapter
+    camera_shot: CameraShot = "auto"
+    bgm_asset_id: AssetId | None = None
 
     @model_validator(mode="after")
     def validate_references(self):
@@ -158,13 +260,17 @@ class Scene(StrictModel):
 class Demo(StrictModel):
     schema_version: Literal[1] = 1
     fps: Annotated[int, Field(ge=15, le=60)] = 30
-    scenes: Annotated[list[Scene], Field(min_length=1, max_length=120)]
+    scenes: Annotated[list[Scene], Field(min_length=1, max_length=500)]
     aspect: Literal["16:9", "9:16"] = "16:9"
     palette: Palette | None = None
     channel_name: Annotated[str, Field(max_length=80)] | None = None
     bgm_asset_id: AssetId | None = None
     bgm_volume: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)] = 0.14
     burn_subtitles: bool = True
+    renderer_mode: Literal["v1_canvas", "v2_template"] = "v1_canvas"
+    style_bible: Annotated[str, Field(max_length=1000)] = ""
+    auto_sfx: bool = True
+    show_progress_bar: bool = True
 
     @model_validator(mode="after")
     def unique_scene_ids(self):

@@ -1,22 +1,26 @@
 import {
   Activity, Aperture, ChevronRight, Clapperboard, FolderOpen, Layers3, ListVideo,
-  Plus, Settings,
+  Plus, Settings, TrendingUp, Users,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api } from './api'
 import { AssetsPage } from './pages/AssetsPage'
+import { CharactersPage } from './pages/CharactersPage'
 import { NewProjectPage } from './pages/NewProjectPage'
 import { ProjectsPage } from './pages/ProjectsPage'
 import { QueuePage } from './pages/QueuePage'
+import { ResearchPage } from './pages/ResearchPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { WorkspacePage } from './pages/WorkspacePage'
 import { Preview } from './Preview'
 import { Button } from './components/ui/button'
-import type { AssetItem, Health, JobItem, Project } from './studioTypes'
+import { aiModeBadge, type AssetItem, type CustomCharacter, type Health, type JobItem, type Project } from './studioTypes'
 
 const pages = {
   projects: { title: 'Dự án', icon: FolderOpen },
+  research: { title: 'Nghiên cứu & Đối thủ', icon: TrendingUp },
   new: { title: 'Video mới', icon: Plus },
+  characters: { title: 'Nhân vật (Avatar)', icon: Users },
   assets: { title: 'Tài nguyên', icon: Layers3 },
   preview: { title: 'Xem trước', icon: Clapperboard },
   queue: { title: 'Hàng đợi render', icon: ListVideo },
@@ -59,6 +63,7 @@ export function App() {
   const [projects, setProjects] = useState<Project[]>([])
   const [assets, setAssets] = useState<AssetItem[]>([])
   const [jobs, setJobs] = useState<JobItem[]>([])
+  const [characters, setCharacters] = useState<CustomCharacter[]>([])
 
   const navigate = (hash: string) => {
     window.location.hash = hash
@@ -89,7 +94,7 @@ export function App() {
       .then(async (response) => {
         if (!response.ok) throw new Error('Health request failed')
         const data: Health = await response.json()
-        if (data.status !== 'ok' || !['OFFLINE', 'GEMINI'].includes(data.ai_mode)) {
+        if (data.status !== 'ok' || !['OFFLINE', 'GEMINI', 'AGY_CLI', 'CLAUDE_CLI', 'CODEX_CLI'].includes(data.ai_mode)) {
           throw new Error('Invalid health response')
         }
         if (active) setHealth({ status: 'ready', data })
@@ -107,6 +112,7 @@ export function App() {
     void api.listProjects().then(r => setProjects(r.projects)).catch(() => { /* ignore when backend offline */ })
     void api.listAssets().then(r => setAssets(r.assets)).catch(() => { /* ignore */ })
     void api.listJobs().then(r => setJobs(r.jobs)).catch(() => { /* ignore */ })
+    void api.listCharacters().then(r => setCharacters(r.characters)).catch(() => { /* ignore */ })
   }
 
   useEffect(() => {
@@ -117,7 +123,7 @@ export function App() {
   const pendingLabel = health.status === 'error' ? 'Lỗi kết nối' : 'Đang kiểm tra'
   const pendingTone = health.status === 'error' ? 'error' : 'unknown'
   const ffmpegReady = Boolean(data?.ffmpeg && data.ffprobe)
-  const aiLabel = data ? (data.ai_mode === 'GEMINI' ? `Gemini (${data.gemini_model || 'active'})` : 'Offline') : 'Offline'
+  const aiLabel = data ? aiModeBadge(data.ai_mode, data.gemini_model) : 'Offline'
   const activePageTitle = route.workspaceId ? 'Studio Dự án' : pages[route.page].title
 
   return (
@@ -154,9 +160,9 @@ export function App() {
           </nav>
           <a href="#health" aria-label="Xem trạng thái hệ thống" className="flex flex-wrap gap-1.5 rounded-lg">
             <Status
-              label="VOICEVOX"
-              value={data ? (data.voicevox ? 'Đã kết nối' : data.aivisspeech ? 'AivisSpeech OK' : 'Chưa kết nối') : pendingLabel}
-              tone={data ? (data.voicevox || data.aivisspeech ? 'good' : 'warn') : pendingTone}
+              label="TTS"
+              value={data ? (data.voicevox ? 'VOICEVOX OK' : data.aivisspeech ? 'AivisSpeech OK' : data.edge_tts ? 'Edge Neural' : 'Chưa kết nối') : pendingLabel}
+              tone={data ? (data.voicevox || data.aivisspeech || data.edge_tts ? 'good' : 'warn') : pendingTone}
             />
             <Status label="AI" value={aiLabel} tone="good" />
             <Status
@@ -174,6 +180,7 @@ export function App() {
               projectId={route.workspaceId}
               aiMode={data?.ai_mode ?? 'OFFLINE'}
               assets={assets}
+              characters={characters}
               onAssetsReload={() => { void api.listAssets().then(r => setAssets(r.assets)) }}
               onBack={() => { loadWorkspaceData(); navigate('projects') }}
             />
@@ -186,8 +193,25 @@ export function App() {
                   onOpenWorkspace={id => navigate(`workspace/${id}`)}
                 />
               )}
+              {route.page === 'research' && (
+                <ResearchPage
+                  aiMode={data?.ai_mode ?? 'OFFLINE'}
+                  onOpenProject={id => { loadWorkspaceData(); navigate(`workspace/${id}`) }}
+                />
+              )}
               {route.page === 'new' && (
-                <NewProjectPage onCreated={id => { loadWorkspaceData(); navigate(`workspace/${id}`) }} />
+                <NewProjectPage
+                  aiMode={data?.ai_mode ?? 'OFFLINE'}
+                  onCreated={id => { loadWorkspaceData(); navigate(`workspace/${id}`) }}
+                />
+              )}
+              {route.page === 'characters' && (
+                <CharactersPage
+                  characters={characters}
+                  assets={assets}
+                  aiMode={data?.ai_mode ?? 'OFFLINE'}
+                  onReload={loadWorkspaceData}
+                />
               )}
               {route.page === 'assets' && (
                 <AssetsPage assets={assets} onReload={loadWorkspaceData} />
@@ -224,6 +248,9 @@ export function App() {
                         {[
                           ['Backend', 'Hoạt động'],
                           ['AI', data.ai_mode === 'GEMINI' ? `GEMINI (${data.gemini_model})` : data.ai_mode],
+                          ['CLI Agents', data.cli_agents?.map(c => `${c.id}: ${c.installed ? 'Sẵn sàng' : 'Chưa cài'}`).join(' · ') || 'Chưa kiểm tra'],
+                          ['YouTube API', data.youtube_configured ? 'Đã cấu hình' : 'Chưa gắn key'],
+                          ['Edge Neural TTS', data.edge_tts ? 'Sẵn sàng (Miễn phí · 7 giọng Nhật)' : 'Chưa cài edge-tts'],
                           ['VOICEVOX', data.voicevox ?? 'Chưa kết nối cổng 50021'],
                           ['AivisSpeech', data.aivisspeech ?? 'Chưa kết nối cổng 10101'],
                           ['FFmpeg', data.ffmpeg ?? 'Thiếu hoặc chưa chạy được'],

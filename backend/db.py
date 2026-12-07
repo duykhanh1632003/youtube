@@ -49,6 +49,8 @@ def init_db() -> None:
                 channel_name TEXT NOT NULL DEFAULT 'ココロの研究室',
                 style_preset TEXT NOT NULL DEFAULT 'psychology_office',
                 visual_mode TEXT NOT NULL DEFAULT 'hybrid',
+                renderer_mode TEXT NOT NULL DEFAULT 'v2_template',
+                style_bible TEXT NOT NULL DEFAULT '',
                 aspect TEXT NOT NULL DEFAULT '16:9',
                 target_seconds INTEGER NOT NULL DEFAULT 180,
                 source_notes TEXT NOT NULL DEFAULT '',
@@ -119,8 +121,49 @@ def init_db() -> None:
                 status TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS watchlist_channels (
+                channel_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                handle TEXT NOT NULL DEFAULT '',
+                thumbnail_url TEXT NOT NULL DEFAULT '',
+                subscribers INTEGER NOT NULL DEFAULT 0,
+                total_views INTEGER NOT NULL DEFAULT 0,
+                video_count INTEGER NOT NULL DEFAULT 0,
+                avg_views INTEGER NOT NULL DEFAULT 0,
+                median_views INTEGER NOT NULL DEFAULT 0,
+                niche_tag TEXT NOT NULL DEFAULT '',
+                notes TEXT NOT NULL DEFAULT '',
+                top_videos_json TEXT NOT NULL DEFAULT '[]',
+                last_synced_at TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS research_reports (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                query TEXT NOT NULL,
+                source_id TEXT NOT NULL DEFAULT '',
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS custom_characters (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                archetype TEXT NOT NULL DEFAULT 'anime_chibi',
+                config_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             """
         )
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(projects)").fetchall()}
+        if "renderer_mode" not in cols:
+            conn.execute("ALTER TABLE projects ADD COLUMN renderer_mode TEXT NOT NULL DEFAULT 'v2_template'")
+        if "style_bible" not in cols:
+            conn.execute("ALTER TABLE projects ADD COLUMN style_bible TEXT NOT NULL DEFAULT ''")
+        _seed_default_characters(conn)
 
 
 def recover_stale_jobs() -> int:
@@ -142,6 +185,8 @@ def _row_to_project(row: sqlite3.Row) -> dict[str, Any]:
         "channel_name": row["channel_name"],
         "style_preset": row["style_preset"],
         "visual_mode": row["visual_mode"],
+        "renderer_mode": row["renderer_mode"] if "renderer_mode" in row.keys() else "v2_template",
+        "style_bible": row["style_bible"] if "style_bible" in row.keys() else "",
         "aspect": row["aspect"],
         "target_seconds": row["target_seconds"],
         "source_notes": row["source_notes"],
@@ -184,11 +229,11 @@ def create_project(data: dict[str, Any]) -> dict[str, Any]:
         conn.execute(
             """
             INSERT INTO projects (
-                id, title, topic, channel_name, style_preset, visual_mode, aspect, target_seconds,
-                source_notes, palette_json, speakers_json, reading_dict_json,
+                id, title, topic, channel_name, style_preset, visual_mode, renderer_mode, style_bible,
+                aspect, target_seconds, source_notes, palette_json, speakers_json, reading_dict_json,
                 outline_json, script_json, storyboard_json, review_json, seo_json,
                 bgm_asset_id, bgm_volume, burn_subtitles, revision, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
             """,
             (
                 project_id,
@@ -197,6 +242,8 @@ def create_project(data: dict[str, Any]) -> dict[str, Any]:
                 data.get("channel_name", "ココロの研究室"),
                 data.get("style_preset", "psychology_office"),
                 data.get("visual_mode", "hybrid"),
+                data.get("renderer_mode", "v2_template"),
+                data.get("style_bible", ""),
                 data.get("aspect", "16:9"),
                 data.get("target_seconds", 180),
                 data.get("source_notes", ""),
@@ -223,7 +270,10 @@ def update_project(project_id: str, patch: dict[str, Any]) -> dict[str, Any] | N
     if not existing:
         return None
     mapping: dict[str, tuple[str, Any]] = {}
-    simple_fields = ("title", "topic", "channel_name", "style_preset", "visual_mode", "aspect", "target_seconds", "source_notes", "bgm_volume")
+    simple_fields = (
+        "title", "topic", "channel_name", "style_preset", "visual_mode",
+        "renderer_mode", "style_bible", "aspect", "target_seconds", "source_notes", "bgm_volume",
+    )
     for key in simple_fields:
         if key in patch and patch[key] is not None:
             mapping[key] = (key, patch[key])
@@ -273,26 +323,44 @@ def create_demo_project() -> dict[str, Any]:
     demo_path = ROOT / "fixtures" / "demo_m1.json"
     demo = json.loads(demo_path.read_text(encoding="utf-8"))
     vi_notes = [
-        "Đêm Chủ nhật. Công việc ngày mai bất giác hiện lên trong đầu.",
-        "Cuộc họp ngày mai không biết mình sẽ bị nói gì đây...",
-        "Trong nghiên cứu tâm lý, người ta tách các điều kiện để so sánh sự khác biệt.",
-        "Hãy thử viết ra từng điều bạn đang suy nghĩ lúc này thành lời.",
-        "Nhận ra. Viết xuống. Quyết định bước đầu tiên cho ngày mai.",
+        "23 giờ đêm Chủ nhật. Vừa đặt lưng xuống giường thì công việc ngày mai lại ùa về trong đầu.",
+        "Cuộc họp sáng mai không biết sếp sẽ hỏi gì đây? Tim cứ đập thình thịch...",
+        "Thử so sánh: chỉ nghĩ trong đầu thì não quá tải, còn viết ra giấy thì giảm hẳn áp lực!",
+        "Nghiên cứu cho thấy viết ra giấy giúp giảm tới 72% cảm giác rối bời trước khi ngủ.",
+        "Hãy nhớ 3 bước: Nhận ra nỗi lo, viết xuống giấy, và chốt đúng 1 việc nhỏ cho ngày mai.",
     ]
     titles = [
-        "1. 日曜日の夜",
+        "1. 日曜23時の不安",
         "2. 頭の中の会議",
-        "3. 実験で比べる",
-        "4. 言葉にする効果",
-        "5. 明日の小さな一歩",
+        "3. NGとOKの違い",
+        "4. 実験データ",
+        "5. 今夜できる3ステップ",
+    ]
+    templates = ["hook_impact", "dialogue_duo", "comparison_ng_ok", "big_stat_counter", "bullet_reveal"]
+    transitions = ["cut", "fade", "slideleft", "wipeleft", "fade"]
+    fx_list = [["shuchusen", "vignette"], ["bokeh"], ["sparkle"], ["shuchusen"], ["sparkle"]]
+    badges = ["question", "sweat", "bulb", "bang", "fire"]
+    sfx_list = ["impact", "pop", "chime", "impact", "sparkle"]
+    template_data_list = [
+        {"headline": "日曜23時に眠れない理由", "subhead": "脳の「未完了タスク」警告", "highlight": "23時"},
+        {"speaker_lines": ["また明日の会議のことを考えてる…", "それ、脳がまだ仕事中と勘違いしてるんです！"]},
+        {
+            "ng_title": "NG · 頭で考え続ける",
+            "ng_items": ["不安がループして眠れない", "同じ心配を何度も再生する"],
+            "ok_title": "OK · 紙に3行だけ書く",
+            "ok_items": ["思考を外に出して脳を解放", "翌朝のタスクが1つに絞れる"],
+        },
+        {"stat_value": 72, "stat_unit": "%", "stat_label": "書き出し習慣による不安の軽減率（模式）", "source_label": "Expressive Writing Study"},
+        {"bullets": ["① モヤモヤに「気づく」", "② 頭の外へ「書き出す」", "③ 明日の最初の「1歩を決める」"]},
     ]
     img_prompts = [
-        "Cozy Japanese apartment bedroom at 23:00 night, soft moonlit window, minimal flat illustration style, clean dark navy ambient",
-        "Japanese modern office meeting room seen through worried daydream vignette, minimal 2D illustration",
-        "Clean psychology lab whiteboard presentation room, minimal bright studio illustration",
-        "Minimal bright studio backdrop with soft warm yellow spotlight on thought clarity concept",
-        "Bright Japanese morning train station walkway symbolizing fresh start, minimal 2D illustration",
+        "Japanese modern flat anime illustration, tired office worker lying in cozy dark bedroom at 23:00 night, soft moonlight through window, calm navy tones, no text",
+        "Japanese flat anime style office meeting room inside thought cloud, boss pointing at presentation board, clean modern lighting, no text",
+        "Split-mood Japanese office desk illustration, cluttered dark desk vs clean organized notebook and coffee cup, flat anime style, no text",
+        "Clean Japanese psychology laboratory whiteboard background with soft warm yellow accent lighting, modern minimalist illustration, no text",
+        "Bright hopeful Japanese morning train platform bathed in golden sunrise light, fresh start feeling, modern anime background art, no text",
     ]
+
     for idx, scene in enumerate(demo["scenes"]):
         scene["title_ja"] = titles[idx]
         scene["narration_vi"] = vi_notes[idx]
@@ -300,18 +368,21 @@ def create_demo_project() -> dict[str, Any]:
         scene["telop_style"] = "tv_jp"
         scene["image_prompt"] = img_prompts[idx]
         scene["pause_after_ms"] = 400
+        scene["template"] = templates[idx]
+        scene["transition"] = transitions[idx]
+        scene["transition_ms"] = 350
+        scene["fx"] = fx_list[idx]
+        scene["reaction_badge"] = badges[idx]
+        scene["sfx_preset"] = sfx_list[idx]
+        scene["template_data"] = template_data_list[idx]
         if idx == 2:
-            scene["chart_data"] = {
-                "title": "不安の軽減率（模式図）",
-                "bars": [
-                    {"label": "頭で考えるだけ", "value": 34, "highlight": False},
-                    {"label": "紙に書き出す", "value": 72, "highlight": True},
-                ],
-            }
-            # Replace hardcoded chart prop with dynamic chart_data for clean demo
             scene["props"] = [p for p in scene["props"] if p["asset_id"] != "chart"]
 
     demo["aspect"] = "16:9"
+    demo["renderer_mode"] = "v2_template"
+    demo["style_bible"] = "Japanese modern flat anime illustration, crisp clean lineart, warm studio lighting, expressive atmosphere, no embedded text"
+    demo["auto_sfx"] = True
+    demo["show_progress_bar"] = True
     demo["channel_name"] = "ココロの研究室"
     demo["palette"] = {"background": "#FFFFFF", "ink": "#111111", "accent": "#F5C518", "muted": "#9A9A9A"}
     demo["burn_subtitles"] = True
@@ -352,6 +423,7 @@ def create_demo_project() -> dict[str, Any]:
         "description_ja": "日曜日の夜、なぜか翌日の仕事や会議のことばかり考えてしまう理由と、気持ちを軽くするシンプルな対処法をわかりやすく解説します。",
         "tags_ja": ["心理学", "仕事術", "メンタルケア", "日曜の夜", "習慣化"],
         "thumbnail": {
+            "preset": "impact_yellow",
             "top_line": "日曜23時の悩み",
             "main_line": "不安が消えない理由",
             "sub_line": "科学が示す3ステップ",
@@ -361,11 +433,13 @@ def create_demo_project() -> dict[str, Any]:
 
     return create_project(
         {
-            "title": "Mẫu: Nỗi lo đêm Chủ nhật (ココロの研究室)",
+            "title": "Mẫu v2: Nỗi lo đêm Chủ nhật (ココロの研究室)",
             "topic": "Vì sao tối Chủ nhật hay lo lắng chuyện công việc ngày mai & cách viết ra giấy để giảm căng thẳng (tâm lý học hành vi cho dân văn phòng Nhật)",
             "channel_name": "ココロの研究室",
             "style_preset": "psychology_office",
             "visual_mode": "hybrid",
+            "renderer_mode": "v2_template",
+            "style_bible": demo["style_bible"],
             "aspect": "16:9",
             "target_seconds": 30,
             "source_notes": "Tham khảo khái niệm Zeigarnik effect & Expressive Writing (Pennebaker).",
@@ -376,6 +450,7 @@ def create_demo_project() -> dict[str, Any]:
                     "role": "host",
                     "engine": "voicevox",
                     "style_id": 3,
+                    "voice_name": "Kore",
                     "speaker_label": "ずんだもん (ノーマル)",
                     "speed": 1.0,
                     "pitch": 0.0,
@@ -388,6 +463,7 @@ def create_demo_project() -> dict[str, Any]:
                     "role": "assistant",
                     "engine": "voicevox",
                     "style_id": 2,
+                    "voice_name": "Aoede",
                     "speaker_label": "四国めたん (ノーマル)",
                     "speed": 1.0,
                     "pitch": 0.0,
@@ -630,3 +706,256 @@ def get_usage_summary() -> dict[str, Any]:
             "total_input_tokens": int(total_row["in_tok"]),
             "total_output_tokens": int(total_row["out_tok"]),
         }
+
+
+def _row_to_watchlist(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "channel_id": row["channel_id"],
+        "title": row["title"],
+        "handle": row["handle"],
+        "thumbnail_url": row["thumbnail_url"],
+        "subscribers": int(row["subscribers"]),
+        "total_views": int(row["total_views"]),
+        "video_count": int(row["video_count"]),
+        "avg_views": int(row["avg_views"]),
+        "median_views": int(row["median_views"]),
+        "niche_tag": row["niche_tag"],
+        "notes": row["notes"],
+        "top_videos": json.loads(row["top_videos_json"] or "[]"),
+        "last_synced_at": row["last_synced_at"],
+        "created_at": row["created_at"],
+    }
+
+
+def list_watchlist() -> list[dict[str, Any]]:
+    init_db()
+    with db_conn() as conn:
+        rows = conn.execute("SELECT * FROM watchlist_channels ORDER BY last_synced_at DESC").fetchall()
+        return [_row_to_watchlist(r) for r in rows]
+
+
+def upsert_watchlist_channel(ch: dict[str, Any]) -> dict[str, Any]:
+    init_db()
+    now = utc_now()
+    with db_conn() as conn:
+        existing = conn.execute("SELECT created_at FROM watchlist_channels WHERE channel_id = ?", (ch["channel_id"],)).fetchone()
+        created = existing["created_at"] if existing else now
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO watchlist_channels (
+                channel_id, title, handle, thumbnail_url, subscribers, total_views,
+                video_count, avg_views, median_views, niche_tag, notes, top_videos_json,
+                last_synced_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                ch["channel_id"],
+                ch["title"],
+                ch.get("handle", ""),
+                ch.get("thumbnail_url", ""),
+                int(ch.get("subscribers", 0)),
+                int(ch.get("total_views", 0)),
+                int(ch.get("video_count", 0)),
+                int(ch.get("avg_views", 0)),
+                int(ch.get("median_views", 0)),
+                ch.get("niche_tag", ""),
+                ch.get("notes", ""),
+                json.dumps(ch.get("top_videos") or [], ensure_ascii=False),
+                now,
+                created,
+            ),
+        )
+        row = conn.execute("SELECT * FROM watchlist_channels WHERE channel_id = ?", (ch["channel_id"],)).fetchone()
+        return _row_to_watchlist(row)
+
+
+def delete_watchlist_channel(channel_id: str) -> bool:
+    init_db()
+    with db_conn() as conn:
+        cur = conn.execute("DELETE FROM watchlist_channels WHERE channel_id = ?", (channel_id,))
+        return cur.rowcount > 0
+
+
+def save_research_report(kind: str, query: str, source_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    init_db()
+    report_id = f"rep_{uuid.uuid4().hex[:10]}"
+    now = utc_now()
+    with db_conn() as conn:
+        conn.execute(
+            "INSERT INTO research_reports (id, kind, query, source_id, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (report_id, kind, query, source_id, json.dumps(payload, ensure_ascii=False), now),
+        )
+    return get_research_report(report_id)  # type: ignore[return-value]
+
+
+def _row_to_report(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "kind": row["kind"],
+        "query": row["query"],
+        "source_id": row["source_id"],
+        "payload": json.loads(row["payload_json"]),
+        "created_at": row["created_at"],
+    }
+
+
+def list_research_reports(kind: str | None = None) -> list[dict[str, Any]]:
+    init_db()
+    with db_conn() as conn:
+        if kind:
+            rows = conn.execute("SELECT * FROM research_reports WHERE kind = ? ORDER BY created_at DESC LIMIT 40", (kind,)).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM research_reports ORDER BY created_at DESC LIMIT 40").fetchall()
+        return [_row_to_report(r) for r in rows]
+
+
+def get_research_report(report_id: str) -> dict[str, Any] | None:
+    init_db()
+    with db_conn() as conn:
+        row = conn.execute("SELECT * FROM research_reports WHERE id = ?", (report_id,)).fetchone()
+        return _row_to_report(row) if row else None
+
+
+def delete_research_report(report_id: str) -> bool:
+    init_db()
+    with db_conn() as conn:
+        cur = conn.execute("DELETE FROM research_reports WHERE id = ?", (report_id,))
+        return cur.rowcount > 0
+
+
+# ---- Custom Characters Studio ----
+
+_DEFAULT_CHARACTERS: list[dict[str, Any]] = [
+    {
+        "id": "char_chibi_mika",
+        "name": "ミカ (Anime Chibi)",
+        "archetype": "anime_chibi",
+        "config": {
+            "archetype": "anime_chibi",
+            "hair_style": "bob",
+            "hair_color": "#1E293B",
+            "skin_color": "#FFE4D1",
+            "outfit_style": "hoodie",
+            "outfit_color": "#F5C518",
+            "accent_color": "#EF4444",
+            "eye_color": "#3B82F6",
+            "accessory": "ribbon",
+            "species": "cat",
+        },
+    },
+    {
+        "id": "char_neko_sensei",
+        "name": "ネコ先生 (Mascot Cat)",
+        "archetype": "mascot_cat",
+        "config": {
+            "archetype": "mascot_cat",
+            "hair_style": "short",
+            "hair_color": "#FDBA74",
+            "skin_color": "#FFF7ED",
+            "outfit_style": "suit",
+            "outfit_color": "#0F172A",
+            "accent_color": "#EF4444",
+            "eye_color": "#111827",
+            "accessory": "bowtie",
+            "species": "cat",
+        },
+    },
+    {
+        "id": "char_pro_kenji",
+        "name": "ケンジ (Business Flat)",
+        "archetype": "business_flat",
+        "config": {
+            "archetype": "business_flat",
+            "hair_style": "short",
+            "hair_color": "#0F172A",
+            "skin_color": "#FDE2CC",
+            "outfit_style": "suit",
+            "outfit_color": "#1E3A5F",
+            "accent_color": "#F5C518",
+            "eye_color": "#111827",
+            "accessory": "glasses",
+            "species": "cat",
+        },
+    },
+    {
+        "id": "char_ai_nova",
+        "name": "NOVA (3D Cyber Bot)",
+        "archetype": "cyber_bot",
+        "config": {
+            "archetype": "cyber_bot",
+            "hair_style": "short",
+            "hair_color": "#0EA5E9",
+            "skin_color": "#E2E8F0",
+            "outfit_style": "labcoat",
+            "outfit_color": "#1E293B",
+            "accent_color": "#22D3EE",
+            "eye_color": "#22D3EE",
+            "accessory": "headphones",
+            "species": "cat",
+        },
+    },
+]
+
+
+def _seed_default_characters(conn: sqlite3.Connection) -> None:
+    row = conn.execute("SELECT COUNT(*) AS cnt FROM custom_characters").fetchone()
+    if row and int(row["cnt"]) > 0:
+        return
+    now = utc_now()
+    for ch in _DEFAULT_CHARACTERS:
+        conn.execute(
+            "INSERT INTO custom_characters (id, name, archetype, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (ch["id"], ch["name"], ch["archetype"], json.dumps(ch["config"], ensure_ascii=False), now, now),
+        )
+
+
+def _row_to_custom_character(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "archetype": row["archetype"],
+        "config": json.loads(row["config_json"] or "{}"),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def list_custom_characters() -> list[dict[str, Any]]:
+    init_db()
+    with db_conn() as conn:
+        rows = conn.execute("SELECT * FROM custom_characters ORDER BY updated_at DESC").fetchall()
+        return [_row_to_custom_character(r) for r in rows]
+
+
+def get_custom_character(char_id: str) -> dict[str, Any] | None:
+    init_db()
+    with db_conn() as conn:
+        row = conn.execute("SELECT * FROM custom_characters WHERE id = ?", (char_id,)).fetchone()
+        return _row_to_custom_character(row) if row else None
+
+
+def upsert_custom_character(data: dict[str, Any]) -> dict[str, Any]:
+    init_db()
+    cid = (data.get("id") or "").strip() or f"char_{uuid.uuid4().hex[:8]}"
+    now = utc_now()
+    archetype = str(data.get("archetype") or (data.get("config") or {}).get("archetype") or "anime_chibi")
+    cfg = dict(data.get("config") or {})
+    cfg["archetype"] = archetype
+    with db_conn() as conn:
+        existing = conn.execute("SELECT created_at FROM custom_characters WHERE id = ?", (cid,)).fetchone()
+        created = existing["created_at"] if existing else now
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO custom_characters (id, name, archetype, config_json, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (cid, str(data.get("name") or cid)[:80], archetype, json.dumps(cfg, ensure_ascii=False), created, now),
+        )
+    return get_custom_character(cid)  # type: ignore[return-value]
+
+
+def delete_custom_character(char_id: str) -> bool:
+    init_db()
+    with db_conn() as conn:
+        cur = conn.execute("DELETE FROM custom_characters WHERE id = ?", (char_id,))
+        return cur.rowcount > 0

@@ -31,6 +31,14 @@ const clips: Record<Motion, Clip> = {
   surprise: { seconds: .38, keys: [[0, {}], [1, { leftShoulder: 2.15, rightShoulder: -2.15, neck: -.15 }]] },
   look_up: { seconds: .42, keys: [[0, {}], [1, { neck: -.32, torso: -.06 }]] },
   blink: { seconds: .16, keys: [[0, {}], [1, {}]] },
+  nod: { seconds: .7, loop: true, keys: [[0, {}], [.45, { neck: .22, torso: .04 }], [1, {}]] },
+  shake_head: { seconds: .65, loop: true, keys: [[0, { neck: -.14 }], [.5, { neck: .14 }], [1, { neck: -.14 }]] },
+  jump_cheer: { seconds: .7, loop: true, keys: [[0, { leftShoulder: 2.3, rightShoulder: -2.3 }], [.5, { leftShoulder: 2.6, rightShoulder: -2.6, torso: -.06 }], [1, { leftShoulder: 2.3, rightShoulder: -2.3 }]] },
+  point_board: { seconds: 1.3, loop: true, keys: [[0, { rightShoulder: -1.75, rightElbow: -.15, torso: -.05 }], [.5, { rightShoulder: -1.95, rightElbow: -.1, neck: .06 }], [1, { rightShoulder: -1.75, rightElbow: -.15, torso: -.05 }]] },
+  think_pose: { seconds: 1.8, loop: true, keys: [[0, { rightShoulder: -.85, rightElbow: -1.7, neck: .15 }], [.5, { rightShoulder: -.92, rightElbow: -1.8, neck: .2, torso: .03 }], [1, { rightShoulder: -.85, rightElbow: -1.7, neck: .15 }]] },
+  shock_recoil: { seconds: .45, keys: [[0, {}], [.5, { torso: -.16, leftShoulder: 2.0, rightShoulder: -2.0, neck: -.18 }], [1, { torso: -.08, leftShoulder: 1.6, rightShoulder: -1.6, neck: -.1 }]] },
+  bow_jp: { seconds: 1.2, keys: [[0, {}], [.55, { torso: .52, neck: .18, leftShoulder: .2, rightShoulder: -.2 }], [1, { torso: .45, neck: .15 }]] },
+  angry_stomp: { seconds: .55, loop: true, keys: [[0, { leftShoulder: .65, rightShoulder: -.65, leftHip: .25 }], [.5, { leftShoulder: .85, rightShoulder: -.85, rightHip: .35, torso: .07 }], [1, { leftShoulder: .65, rightShoulder: -.65, leftHip: .25 }]] },
 }
 
 export function ease(value: number) {

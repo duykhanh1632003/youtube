@@ -23,7 +23,7 @@ class OutlineSchema(BaseModel):
 
     hook_ja: str = Field(min_length=1, max_length=500)
     hook_vi: str = Field(default="", max_length=700)
-    chapters: list[OutlineChapter] = Field(min_length=1, max_length=20)
+    chapters: list[OutlineChapter] = Field(min_length=1, max_length=30)
     takeaways_ja: list[str] = Field(default_factory=list, max_length=10)
     claims_to_verify: list[str] = Field(default_factory=list, max_length=30)
     estimated_seconds: int = Field(default=180, ge=10, le=3600)
@@ -45,7 +45,7 @@ class ScriptSceneItem(BaseModel):
 class ScriptSchema(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    scenes: list[ScriptSceneItem] = Field(min_length=1, max_length=120)
+    scenes: list[ScriptSceneItem] = Field(min_length=1, max_length=500)
 
 
 class ReviewFinding(BaseModel):
@@ -68,6 +68,7 @@ class ReviewSchema(BaseModel):
 class ThumbnailSpec(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
+    preset: Literal["impact_yellow", "split_vs", "magazine_clean", "shock_red", "manga_pop"] = "impact_yellow"
     top_line: str = Field(default="", max_length=40)
     main_line: str = Field(default="", max_length=40)
     sub_line: str = Field(default="", max_length=60)
@@ -91,9 +92,10 @@ class SpeakerProfile(BaseModel):
     id: Identifier = "main"
     name: str = Field(default="Narrator", min_length=1, max_length=60)
     role: Literal["host", "assistant", "narrator"] = "narrator"
-    engine: Literal["voicevox", "aivisspeech", "manual"] = "voicevox"
+    engine: Literal["edge_tts", "voicevox", "aivisspeech", "gemini_tts", "elevenlabs", "macos_say", "manual"] = "edge_tts"
     style_id: int = Field(default=3, ge=0, le=100000)
-    speaker_label: str = Field(default="ずんだもん (ノーマル)", max_length=120)
+    voice_name: str = Field(default="ja-JP-KeitaNeural", max_length=80)
+    speaker_label: str = Field(default="Edge Keita (Nam Nhật)", max_length=120)
     speed: float = Field(default=1.0, ge=0.5, le=2.0)
     pitch: float = Field(default=0.0, ge=-0.15, le=0.15)
     intonation: float = Field(default=1.0, ge=0.0, le=2.0)
@@ -107,8 +109,13 @@ class ProjectCreate(BaseModel):
     channel_name: str = Field(default="ココロの研究室", max_length=80)
     style_preset: str = Field(default="psychology_office", max_length=60)
     visual_mode: Literal["stickman", "tachie", "hybrid"] = "hybrid"
+    renderer_mode: Literal["v1_canvas", "v2_template"] = "v2_template"
+    style_bible: str = Field(
+        default="Japanese modern flat anime illustration, clean crisp lineart, warm studio lighting, expressive atmosphere, no embedded text",
+        max_length=1000,
+    )
     aspect: Literal["16:9", "9:16"] = "16:9"
-    target_seconds: int = Field(default=180, ge=15, le=1800)
+    target_seconds: int = Field(default=180, ge=15, le=3600)
     source_notes: str = Field(default="", max_length=10000)
     palette: Palette = Field(default_factory=Palette)
     speakers: list[SpeakerProfile] = Field(default_factory=lambda: [SpeakerProfile()])
@@ -120,8 +127,10 @@ class ProjectUpdate(BaseModel):
     channel_name: str | None = Field(default=None, max_length=80)
     style_preset: str | None = Field(default=None, max_length=60)
     visual_mode: Literal["stickman", "tachie", "hybrid"] | None = None
+    renderer_mode: Literal["v1_canvas", "v2_template"] | None = None
+    style_bible: str | None = Field(default=None, max_length=1000)
     aspect: Literal["16:9", "9:16"] | None = None
-    target_seconds: int | None = Field(default=None, ge=15, le=1800)
+    target_seconds: int | None = Field(default=None, ge=15, le=3600)
     source_notes: str | None = Field(default=None, max_length=10000)
     palette: Palette | None = None
     speakers: list[SpeakerProfile] | None = None
@@ -140,3 +149,102 @@ class ProjectUpdate(BaseModel):
 class ImportStageRequest(BaseModel):
     stage: Literal["outline", "script", "storyboard", "seo"]
     payload: dict[str, Any] | str
+
+
+class VideoXRaySchema(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    summary_vi: str = Field(default="", max_length=1000)
+    hook_analysis: dict[str, Any] = Field(default_factory=dict)
+    pacing_blueprint: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
+    title_thumbnail_breakdown: dict[str, Any] = Field(default_factory=dict)
+    audience_insights: dict[str, Any] = Field(default_factory=dict)
+    original_angle_proposal: dict[str, Any] = Field(default_factory=dict)
+
+
+class TranscriptSegment(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    start_sec: float = Field(ge=0)
+    end_sec: float = Field(ge=0)
+    text: str = Field(min_length=1, max_length=1000)
+
+
+class AudioTranscriptSchema(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    segments: list[TranscriptSegment] = Field(default_factory=list, max_length=500)
+
+
+class CompetitorBeat(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    beat_id: str = Field(min_length=1, max_length=40)
+    time_range: str = Field(default="", max_length=40)
+    role: str = Field(default="point", max_length=40)
+    original_ja: str = Field(default="", max_length=3000)
+    summary_vi: str = Field(default="", max_length=800)
+    retention_technique: str = Field(default="", max_length=300)
+    weakness_or_gap: str = Field(default="", max_length=300)
+
+
+class CompetitorDeconstructionSchema(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    summary_vi: str = Field(default="", max_length=1200)
+    hook_pattern: str = Field(default="", max_length=400)
+    beats: list[CompetitorBeat] = Field(default_factory=list, max_length=30)
+
+
+class RewriteSceneItem(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    scene_id: Identifier
+    beat_ref: str = Field(default="", max_length=40)
+    title_ja: str = Field(default="", max_length=120)
+    narration_ja: str = Field(min_length=1, max_length=1200)
+    narration_reading_ja: str | None = Field(default=None, max_length=1600)
+    narration_vi: str = Field(default="", max_length=1600)
+    dialogue: list[DialogueLine] = Field(default_factory=list, max_length=24)
+    visual_note: str = Field(default="", max_length=400)
+    image_prompt: str = Field(default="", max_length=800)
+    video_prompt: str = Field(default="", max_length=1000)
+    recommended_visual_source: Literal["v2_template", "ai_image_motion", "ai_video"] = "v2_template"
+    recommended_template: str = Field(default="illustrated_story", max_length=60)
+    voice_style_prompt: str = Field(default="", max_length=200)
+
+
+class OriginalRewriteSchema(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    title_ja: str = Field(min_length=1, max_length=160)
+    topic_vi: str = Field(min_length=1, max_length=1000)
+    angle_summary_vi: str = Field(default="", max_length=1500)
+    differentiation_points: list[str] = Field(default_factory=list, max_length=15)
+    scenes: list[RewriteSceneItem] = Field(min_length=1, max_length=120)
+
+
+class CustomSceneCodeSchema(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    title_ja: str = Field(default="", max_length=120)
+    mode: Literal["html", "three"] = "html"
+    summary_vi: str = Field(default="", max_length=600)
+    custom_code: str = Field(min_length=10, max_length=16000)
+    keyword_highlights: list[str] = Field(default_factory=list, max_length=12)
+
+
+class ProjectIdeaSchema(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    title: str = Field(min_length=2, max_length=160)
+    topic: str = Field(min_length=10, max_length=1500)
+    channel_name: str = Field(min_length=1, max_length=80)
+    style_preset: Literal["psychology_office", "science_weather", "storytelling", "tech_business", "custom"] = "custom"
+    visual_mode: Literal["hybrid", "stickman", "tachie"] = "hybrid"
+    renderer_mode: Literal["v2_template", "v1_canvas"] = "v2_template"
+    aspect: Literal["16:9", "9:16"] = "16:9"
+    target_seconds: int = Field(default=180, ge=15, le=3600)
+    dialogue_mode: Literal["single", "duo"] = "single"
+    style_bible: str = Field(min_length=10, max_length=1000)
+    source_notes: str = Field(default="", max_length=800)

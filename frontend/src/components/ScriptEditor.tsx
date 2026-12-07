@@ -124,6 +124,7 @@ export function ScriptEditor({ project, onProjectUpdate, onGoStoryboard }: Props
       const blob = await api.previewTts({
         engine: sp.engine,
         style_id: sp.style_id,
+        voice_name: sp.voice_name,
         text_ja: textJa,
         reading_ja: readingJa,
         reading_dict: project.reading_dict,

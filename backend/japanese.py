@@ -166,26 +166,29 @@ def _format_srt_ts(seconds: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{secs:02d},{ms:03d}"
 
 
-def build_srt(scenes: list[dict[str, Any]], fps: int) -> str:
+def build_srt(scenes: list[dict[str, Any]], fps: int, start_times_sec: list[float] | None = None) -> str:
     lines: list[str] = []
     index = 1
-    scene_start = 0
-    for scene in scenes:
+    scene_start_sec = 0.0
+    for idx, scene in enumerate(scenes):
+        if start_times_sec and idx < len(start_times_sec):
+            scene_start_sec = float(start_times_sec[idx])
         dur = max(1, int(scene.get("duration_frames", fps)))
         subs = scene.get("subtitle_lines") or []
         if not subs and scene.get("narration_ja"):
             subs = split_narration_for_subtitles(scene["narration_ja"], 0, dur)
         for cue in subs:
-            s_frame = scene_start + int(cue["start_frame"])
-            e_frame = scene_start + int(cue["end_frame"])
-            if e_frame <= s_frame:
-                e_frame = s_frame + 1
+            s_sec = scene_start_sec + int(cue["start_frame"]) / fps
+            e_sec = scene_start_sec + int(cue["end_frame"]) / fps
+            if e_sec <= s_sec:
+                e_sec = s_sec + (1.0 / fps)
             lines.append(str(index))
-            lines.append(f"{_format_srt_ts(s_frame / fps)} --> {_format_srt_ts(e_frame / fps)}")
+            lines.append(f"{_format_srt_ts(s_sec)} --> {_format_srt_ts(e_sec)}")
             lines.append(cue["text_ja"])
             lines.append("")
             index += 1
-        scene_start += dur
+        if not start_times_sec:
+            scene_start_sec += dur / fps
     return "\n".join(lines).strip() + "\n" if lines else ""
 
 

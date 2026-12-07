@@ -118,3 +118,131 @@ Chromium dùng font Nhật của hệ điều hành vì không tìm thấy Noto 
   - `npm --prefix frontend test`: **3 files, 6/6 passed** (`renderer.test.ts`, `Preview.test.tsx`, `App.test.tsx`).
   - `npm --prefix frontend run build`: `tsc --noEmit && vite build` đạt (287.39 kB JS).
   - `node frontend/render.mjs test fixtures/demo_m1.json`: T10 pixel determinism đạt ở khung 95, 449, 824.
+
+
+## Nâng cấp v2 — Nghiên cứu Đối thủ + Template Motion Engine (04/12/2026)
+- **Mục tiêu đạt được**:
+  1. **Nghiên cứu Thị trường & Đối thủ Nhật (`#research`)**:
+     - Đào từ khóa ngách Nhật miễn phí bằng YouTube Autocomplete (`gl=JP`, `hl=ja`).
+     - Quét chủ đề / từ khóa qua YouTube Data API v3 (`youtube_api_key` trong Settings, tính điểm Outlier Score, View/Sub ratio và Opportunity).
+     - Theo dõi kênh đối thủ (Watchlist), đồng bộ video mới và phân tích chuyên sâu Video X-Ray bằng Gemini Vision + phụ đề + comment.
+     - Tạo dự án YouTube mới chỉ với 1 click từ báo cáo X-Ray hoặc ý tưởng ngách.
+  2. **Pro Template Motion Engine v2 (`renderer/v2/`)**:
+     - 10 layout chuẩn YouTube Nhật: `hook_impact`, `chapter_title`, `illustrated_story`, `dialogue_duo`, `comparison_ng_ok`, `bullet_reveal`, `big_stat_counter`, `manga_panels`, `quote_study`, `broll_cinematic`.
+     - Manga FX (`shuchusen`, `sparkle`, `bokeh`, `rain`, `shake`, `vignette`), Telop TV Nhật bo viền kép, reaction badge góc màn hình, progress bar và 5 preset Thumbnail v2 (`bold_jp_tv`, `vs_split`, `shock_stat`, `listicle`, `manga_flash`). Hỗ trợ 16:9 và 9:16 Shorts.
+  3. **Ảnh AI Gemini & Video Clip Layer**:
+     - Tạo ảnh minh họa theo từng cảnh hoặc hàng loạt với Gemini Image + Style Bible + cache SHA-256 (`backend/providers/gemini_image.py`).
+     - Hỗ trợ upload video clip B-roll (`.mp4`/`.mov`/`.webm`) và ghép lớp overlay HTML/SVG nền trong suốt qua FFmpeg (`render_service.py`).
+  4. **Âm thanh, Auto-SFX & Render Song song**:
+     - Tự tổng hợp gói Auto-SFX 48kHz PCM WAV bản quyền sạch (`pop`, `whoosh`, `chime`, `impact`, `buzzer`, `sparkle`).
+     - Bổ sung TTS Cloud tiếng Nhật (`gemini_tts`, `elevenlabs`) song song với `VOICEVOX`, `AivisSpeech` và upload thủ công.
+     - Render cảnh song song bằng `ThreadPoolExecutor`, ghép chuyển cảnh mượt bằng FFmpeg `xfade` và chuẩn hóa âm lượng `-14 LUFS`.
+- **Kiểm chứng sau chỉnh sửa cuối**:
+  - `.venv/bin/python -m pytest -v`: **30/30 passed**.
+  - `npm --prefix frontend test`: **6/6 Vitest passed**.
+  - `npm --prefix frontend run build`: **`tsc --noEmit && vite build` passed**.
+  - `node frontend/render.mjs test fixtures/demo_m1.json`: **T10 frames (95, 449, 824) deterministic**.
+  - Đã kiểm tra trực quan PNG xuất từ engine v2 (`docs/v2-frames/v2_s1.png`, `docs/v2-frames/v2_ngok.png`, `docs/v2-frames/thumbnail.png`).
+
+
+## Nâng cấp v3 — Competitor-to-Original Video Factory (05/12/2026)
+- **Mục tiêu đạt được**:
+  1. **Tách Script Đối thủ 3 tầng & Giải phẫu Beat (`backend/services/transcript_service.py`)**:
+     - Tự động lấy phụ đề tiếng Nhật qua `yt-dlp` (`yt-dlp==2026.11.23` đã cài trong `.venv`) + TimedText XML, tự khử dòng trùng auto-caption WebVTT/SRT và giữ mốc thời gian (`start_sec`, `end_sec`).
+     - Hỗ trợ fallback tải audio bằng `yt-dlp` gửi lên Gemini Multimodal khi video tắt phụ đề, hoặc dán transcript VTT/SRT thủ công.
+     - Giải phẫu cấu trúc thành các Beat (`hook`, `problem`, `point`, `example`, `twist`, `cta`) kèm bản dịch Việt và điểm yếu/cơ hội làm tốt hơn.
+  2. **Chuyển hóa Kịch bản Nguyên bản & Chống Bản Quyền (`backend/services/rewrite_service.py`)**:
+     - 5 chiến lược chuyển hóa (`dialogue_duo`, `ng_ok_contrast`, `deep_dive_gaps`, `story_reframe`, `shorts_60s`) tạo kịch bản mới kèm `image_prompt`, `video_prompt`, `recommended_visual_source` và `voice_style_prompt`.
+     - Bộ kiểm duyệt **Originality & Reused Content Guard**: tính tỷ lệ trùng 4-gram/6-gram tiếng Nhật và chuỗi trùng dài nhất từng cảnh, tô màu rủi ro trên giao diện so sánh 2 cột, nút viết lại riêng từng cảnh, copyright checklist và 1-click đổ thành Project mới.
+  3. **Gen Video từng Phân cảnh & B-roll (`backend/providers/video_gen.py`)**:
+     - **Google Veo** (`predictLongRunning` Text-to-Video / Image-to-Video khóa khung đầu từ ảnh nền của cảnh).
+     - **Ken Burns Pro 0đ** (FFmpeg 2x-upsample `zoompan` + vignette mượt không rung lắc, cache SHA-256).
+     - **Pexels Stock B-roll Search & Import** (tìm video HD miễn phí bản quyền trực tiếp trong Storyboard kèm kiểm tra HTTPS domain whitelist).
+     - Quản lý **Video Takes** và hàng đợi gen hàng loạt bất đồng bộ (`scene_video_gen`).
+  4. **Lồng tiếng Audio-First & Smart Clip Fit Render (`tts_service.py`, `render_service.py`)**:
+     - Hỗ trợ `voice_style_prompt` / cảm xúc cho Gemini TTS, nút nghe thử nhanh từng cảnh và **Thu âm bằng Mic** trực tiếp trên trình duyệt kèm bộ lọc khử ồn FFmpeg (`highpass`, `afftdn`, `loudnorm`).
+     - **Smart Clip Fit**: tự căn độ dài clip ngắn hơn cảnh bằng `slow_fit`, `pingpong`, `trim` (clone frame cuối) hoặc `loop` và xuất thêm track giọng sạch `voice_master.wav` cùng `video.mp4` + `subtitles.ja.srt`.
+- **Kiểm chứng sau chỉnh sửa cuối**:
+  - `.venv/bin/python -m pytest -v`: **36/36 passed** (bao gồm 6 test mới trong `tests/test_v3_factory.py`).
+  - `npm --prefix frontend test`: **3 test files, 6/6 Vitest passed**.
+  - `npm --prefix frontend run build`: **`tsc --noEmit && vite build` passed**.
+  - `node frontend/render.mjs test fixtures/demo_m1.json`: **Passed (T10 deterministic)**.
+
+
+## Nâng cấp v4 — All-in-One Hybrid 3D + Multi-Character + Cloud Bridge Studio (07/12/2026)
+- **Mục tiêu đạt được**:
+  1. **Three.js 3D Motion Engine + Physics Spring (`renderer/v3_3d/engine.ts`, `renderer/v2/easing.ts`)**:
+     - Tích hợp `three` + `GLTFLoader` chạy deterministic từng frame trên WebGL (hỗ trợ cả live Preview lẫn Playwright SwiftShader render MP4 và nền trong suốt đè lên video).
+     - 6 Template 3D WebGL dựng sẵn: `three_kinetic_stage`, `three_bar_chart`, `three_floating_cards`, `three_brain_network`, `three_data_globe`, `three_glb_showcase` (hỗ trợ upload mô hình `.glb`/`.gltf` tùy ý).
+     - Bổ sung `physicsSpring()` và `interpolate()` cho chuyển động đàn hồi tự nhiên.
+  2. **Nhân vật Đa phong cách & Character Studio (`renderer/v2/characters.ts`, `#characters`, `custom_characters` DB)**:
+     - Mở rộng ngoài Stickman với 7 `rig_id`: `anime_chibi`, `mascot_cat` (Mèo / Shiba / Gấu / Cú), `business_flat`, `cyber_bot`, `tachie_v1` (Living 2.5D PNG hỗ trợ 3 lớp: ảnh chuẩn + ảnh nhắm mắt `blink_asset_id` + ảnh mở miệng `mouth_open_asset_id`), `custom_avatar` và `stickman_v1`.
+     - Sẵn 4 nhân vật khởi tạo + giao diện `#characters` cho phép tùy biến màu/tóc/áo/phụ kiện hoặc dùng Gemini Image vẽ chân dung.
+  3. **Kinetic Japanese Telop (`renderer/v2/fx.ts`)**:
+     - Tách cụm từ tiếng Nhật (`splitJapaneseChunks`), highlight chữ theo năng lượng giọng nói (`audio_envelope`) và tô nổi `keyword_highlights`.
+  4. **ComfyUI Bridge & fal.ai Video/Lip-Sync Hub (`backend/providers/video_gen.py`)**:
+     - Thêm cầu nối `COMFYUI_URL` (`wan2_i2v`, `wan2_t2v`, `ltx_video`, `liveportrait`) và `FAL_API_KEY` (`Kling`, `Wan2.2`, `LTX-Video`, `LivePortrait`, `MuseTalk` lip-sync).
+  5. **Multi-Track Timeline Studio, 5 Format Kênh Nhật & Remotion Export (`Preview.tsx`, `remotion_export.py`)**:
+     - Nâng cấp `Preview.tsx` thành Timeline 4 track (Visual/3D/Video + Voice Waveform + Kinetic Telop + Auto-SFX/BGM).
+     - Thêm 5 Channel Format Presets (`/api/presets/channels`) cho tất cả chủ đề và nút xuất gói **Remotion + `@remotion/three` Studio (.zip)** (`/api/projects/{id}/export-remotion`).
+- **Kiểm chứng sau chỉnh sửa cuối**:
+  - `.venv/bin/python -m pytest -v`: **40/40 passed** (bao gồm 4 test mới trong `tests/test_v4_studio.py` với render WebGL 3D thực tế).
+  - `npm --prefix frontend test`: **3 test files, 6/6 Vitest passed**.
+  - `npm --prefix frontend run build`: **`tsc --noEmit && vite build` passed**.
+  - `node frontend/render.mjs test fixtures/demo_m1.json`: **Passed (T10 deterministic)**.
+  - Đã kiểm tra trực quan PNG render 3D thực tế: `docs/v4-frames/v4_3d_bar.png` và `docs/v4-frames/v4_3d_brain.png`.
+
+
+## Nâng cấp v5 — Agent CLI Studio (`agy` + `claude` + `codex`), AI Code-to-Scene & Remotion Workspace (07/12/2026)
+- **Mục tiêu đạt được**:
+  1. **Agent CLI Studio (`backend/providers/cli_agent.py`, `backend/providers/ai_router.py`)**:
+     - Tích hợp 3 CLI coding agents nội bộ không cần gắn API Key trực tiếp: **Antigravity CLI (`agy`)** (an toàn với `--print=<prompt>`, `--json-schema`, `--effort`), **Claude Code CLI (`claude`)** và **Codex CLI (`codex`)**.
+     - Tự động phát hiện CLI cài sẵn trên máy (`/api/providers/clis`), nút **Test CLI** trực tiếp (`POST /api/providers/cli/{cli_kind}/test`), SHA-256 response cache + đếm usage và 1-lần tự sửa JSON schema.
+  2. **Multi-Agent Role Routing (`backend/providers/ai_router.py`, `#settings`)**:
+     - Điều phối linh hoạt từng vai trò (`research`, `script`, `storyboard`, `rewrite`, `code_scene`) cho phép gán CLI/Gemini khác nhau (ví dụ: dùng `agy` viết code scene + `gemini`/`claude` chuyển hóa kịch bản), kế thừa tự động qua `resolve_provider_for_role()`.
+  3. **AI Code-to-Scene (`custom_code_scene` + `backend/services/code_scene_service.py`)**:
+     - Thêm template `custom_code_scene` hỗ trợ cả 2 chế độ **HTML/SVG Motion (`html`)** và **Three.js 3D WebGL (`three`)**.
+     - API `POST /api/projects/{id}/scenes/{scene_id}/generate-code` cho phép AI tự viết animation JavaScript deterministic theo `frame`/`fps`/`progress` kèm bộ lọc tĩnh bảo mật (`fetch`, `eval`, `<script>`, `localStorage`, `process.`...) và editor trực tiếp trong `StoryboardEditor.tsx`.
+  4. **Local Remotion + `AGENTS.md` / `CLAUDE.md` Workspace (`backend/services/remotion_export.py`)**:
+     - Nút **Tạo Workspace Remotion + AGENTS.md** (`POST /api/projects/{id}/remotion-workspace`) sinh thư mục `projects/{id}/remotion/` sẵn sàng mở cho `agy`/`claude`/`codex` chỉnh code Remotion Studio và render.
+- **Kiểm chứng sau chỉnh sửa cuối**:
+  - `.venv/bin/python -m pytest -v`: **45/45 passed** (bao gồm 5 test mới trong `tests/test_v5_cli_agents.py`).
+  - `npm --prefix frontend test`: **3 test files, 6/6 Vitest passed**.
+  - `npm --prefix frontend run build`: **`tsc --noEmit && vite build` passed**.
+  - `node frontend/render.mjs test fixtures/demo_m1.json`: **Passed (T10 deterministic)**.
+  - Đã kiểm tra trực quan PNG render thật của `custom_code_scene`: `docs/v5-frames/v5_custom_html.png` và `docs/v5-frames/v5_custom_three.png`.
+
+
+## Nâng cấp v6 — Cinema Transitions (22 kiểu + Chunked xfade), Living Characters & Camera Rig, Long-Form 60 Phút & Persistent Worker Pool (07/12/2026)
+- **Mục tiêu đạt được**:
+  1. **22 Chuyển cảnh Cinema & Unlimited Tree-Chunked `xfade` (`backend/scene_schema.py`, `backend/services/render_service.py`)**:
+     - Mở rộng `TransitionType` từ 7 lên 22 hiệu ứng (`smoothleft`, `smoothright`, `smoothup`, `smoothdown`, `dissolve`, `zoomin`, `radial`, `diagtl`, `pixelize`, `hlslice`, `fadeblack`, `fadewhite`, v.v.) và khớp hiệu ứng live trong `Preview.tsx`.
+     - Loại bỏ giới hạn `> 35` cảnh bằng ghép cây đệ quy `_stitch_scenes_with_xfade` (`chunk_size = 10`) kèm tính chính xác mốc thời gian `_compute_timeline_offsets` để đồng bộ khít 100% voice track, Multi-BGM từng phân đoạn, `chapters.txt` và `subtitles.ja.srt` (`build_srt`), triệt tiêu trôi A/V ở video dài.
+  2. **Nhân vật sống (Living Characters) & Camera Shot Rig (`renderer/motion.ts`, `renderer/v2/characters.ts`, `renderer/v2/fx.ts`, `renderer/v2/templates.ts`)**:
+     - Bổ sung 8 `Motion` diễn xuất mới (`nod`, `shake_head`, `jump_cheer`, `point_board`, `think_pose`, `shock_recoil`, `bow_jp`, `angry_stomp`), hiệu ứng vào/ra lò xo (`enter_motion` 8 kiểu gồm `walk_in`, `pop_bounce`, `drop_in`...; `exit_motion` 5 kiểu), 6 `aura` cảm xúc (`bulb`, `sweat`, `sparkle`, `anger`, `question`, `heart`), kích hoạt `events` giữa cảnh và 8 góc máy `CameraShot` (`spotlight_speaker`, `closeup_left/right`, `kenburns_drift`, `impact_punch`...).
+  3. **Long-Form 60 Phút, Upfront Duration Picker & Auto-Direct (`backend/pipeline_schemas.py`, `backend/services/longform_service.py`, `NewProjectPage.tsx`, `WorkspacePage.tsx`, `StoryboardEditor.tsx`)**:
+     - Nâng trần dự án lên **60 phút (`3600s`) / 30 chương / 500 cảnh**, chọn thời lượng ngay từ đầu ở nút tạo dự án (`AI tự chọn`, `1p`, `3p`, `8p`, `15p`, `30p`, `45p`, `60p` hoặc nhập phút tùy chỉnh).
+     - Bổ sung Chapter-by-Chapter Long-Form Script/Storyboard Writer (`/api/projects/{id}/ai/longform-script`, `/ai/longform-storyboard`) và công cụ **Auto-Direct** (`/storyboard/auto-direct`) tự động biên đạo chuyển cảnh, góc máy, aura & biểu cảm nhân vật.
+  4. **Persistent Playwright Worker Pool & Quality Presets (`frontend/render.mjs`, `backend/services/render_service.py`)**:
+     - Thêm chế độ `render-worker-v2` giữ ấm Chromium liên tục qua NDJSON + tự co giãn CSS stage từ kích thước logic (`1920×1080` / `1080×1920`) cho mọi độ phân giải, cùng 3 preset chất lượng render (`draft_720p` 24fps siêu nhanh, `standard_1080p`, `high_1080p`).
+- **Kiểm chứng sau chỉnh sửa cuối**:
+  - `STUDIO_DATA_DIR="/tmp/studio-test-v6" .venv/bin/python -m pytest -v`: **51/51 passed** (bao gồm 4 test mới trong `tests/test_v6_cinema_longform.py`: schema 500 cảnh/60p, longform chapter writer + auto-direct, tree xfade 12/45 cảnh & real persistent worker Draft 720p render).
+  - `npm --prefix frontend test`: **3 test files, 6/6 Vitest passed**.
+  - `npm --prefix frontend run build`: **`tsc --noEmit && vite build` passed**.
+  - `node frontend/render.mjs test fixtures/demo_m1.json`: **Passed (T10 deterministic)**.
+  - Đã kiểm tra trực quan PNG render thật `720p` sau khi sửa scale: `docs/v6-frames/v6_living_char.png` và `docs/v6-frames/v6_camera_spotlight.png`.
+
+
+## Nâng cấp v7 — 1-Click Full Autopilot A → Z (07/12/2026)
+- **Mục tiêu đạt được**:
+  1. **Autopilot Orchestrator (`backend/services/autopilot_service.py`)**:
+     - Nối liền quy trình 9 bước hoàn chỉnh: `autofill` → `outline` → `script` (tự chuyển chapter writer nếu > 5 phút) → `storyboard` (fallback an toàn nếu lỗi schema) → `auto_direct` (22 chuyển cảnh + camera + nhân vật sống) → `visuals` (tùy chọn ảnh AI có cảnh báo mềm) → `tts` (`edge_tts`, tự fallback `macos_say` offline khi rớt mạng) → `seo_thumb` (SEO Nhật + Thumbnail 1280×720) → `render` (MP4 + Publish Kit + tùy chọn cắt kèm Shorts `9:16`).
+     - Hỗ trợ lưu checkpoint sau từng chặng, **Smart Resume** bỏ qua các bước đã hoàn thành, khóa chống chạy trùng (`409`) và **Cancel** ngắt cả tiến trình render con.
+  2. **API & Giao diện 1-Click (`backend/main.py`, `AutopilotPanel.tsx`, `NewProjectPage.tsx`, `WorkspacePage.tsx`)**:
+     - Thêm `POST /api/autopilot/start`, `POST /api/projects/{id}/autopilot`, và tích hợp hủy vào `POST /api/jobs/{id}/cancel`.
+     - Nút **`Autopilot A → Z (1 nút ra Video)`** ngay ở màn tạo dự án (kèm tùy chọn chất lượng render, nguồn ảnh, giọng đọc, cắt kèm Shorts) và nút **`Chạy nốt A → Z`** + bảng tiến độ 9 bước trực tiếp trong Workspace.
+- **Kiểm chứng sau chỉnh sửa cuối**:
+  - `STUDIO_DATA_DIR="/tmp/studio-test-v7" .venv/bin/python -m pytest -v`: **55/55 passed** (bao gồm 4 test mới trong `tests/test_v7_autopilot.py` kiểm chứng render thật A → Z, Smart Resume, Cancel và API).
+  - `npm --prefix frontend test`: **3 test files, 6/6 Vitest passed**.
+  - `npm --prefix frontend run build`: **`tsc --noEmit && vite build` passed**.
+  - `node frontend/render.mjs test fixtures/demo_m1.json`: **Passed (T10 deterministic)**.

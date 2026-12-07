@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -49,12 +50,13 @@ def _today_requests_count() -> int:
 
 
 class GeminiProvider:
-    def __init__(self, settings: AppSettings | None = None, client: httpx.Client | None = None):
+    def __init__(self, settings: AppSettings | None = None, client: httpx.Client | None = None, allow_override: bool = False):
         self.settings = settings or load_settings()
         self._external_client = client
+        self._allow_override = allow_override
 
     def _require_ready(self) -> None:
-        if self.settings.ai_mode != "GEMINI":
+        if self.settings.ai_mode != "GEMINI" and not self._allow_override:
             raise GeminiError(
                 "AI đang ở chế độ Offline. Vào Cài đặt → bật chế độ Gemini và nhập API key (hoặc dùng Copy/Paste Prompt miễn phí).",
                 status_code=400,
@@ -70,15 +72,30 @@ class GeminiProvider:
                 status_code=429,
             )
 
-    def _call_generate(self, prompt: str, temperature: float = 0.35) -> tuple[str, int, int]:
+    def _call_generate(
+        self,
+        prompt: str,
+        temperature: float = 0.35,
+        images: list[tuple[str, bytes]] | None = None,
+    ) -> tuple[str, int, int]:
         model = self.settings.gemini_model
         url = f"{GEMINI_API_BASE}/models/{model}:generateContent"
         headers = {
             "Content-Type": "application/json",
             "x-goog-api-key": self.settings.gemini_api_key,
         }
+        parts: list[dict[str, Any]] = [{"text": prompt}]
+        for mime, img_bytes in (images or []):
+            parts.append(
+                {
+                    "inline_data": {
+                        "mime_type": mime,
+                        "data": base64.b64encode(img_bytes).decode("ascii"),
+                    }
+                }
+            )
         body = {
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {
                 "responseMimeType": "application/json",
                 "temperature": temperature,
@@ -135,8 +152,8 @@ class GeminiProvider:
             candidates = payload.get("candidates") or []
             if not candidates:
                 raise GeminiError("Gemini không trả về nội dung nào (có thể bị bộ lọc an toàn chặn).", status_code=502)
-            parts = candidates[0].get("content", {}).get("parts") or []
-            text = "".join(part.get("text", "") for part in parts if isinstance(part, dict))
+            resp_parts = candidates[0].get("content", {}).get("parts") or []
+            text = "".join(part.get("text", "") for part in resp_parts if isinstance(part, dict))
             usage = payload.get("usageMetadata") or {}
             in_tok = int(usage.get("promptTokenCount") or 0)
             out_tok = int(usage.get("candidatesTokenCount") or 0)
@@ -152,7 +169,25 @@ class GeminiProvider:
         schema_cls: type[T],
         bypass_cache: bool = False,
     ) -> dict[str, Any]:
+        return self.generate_structured_multimodal(
+            stage=stage,
+            prompt=prompt,
+            schema_cls=schema_cls,
+            images=None,
+            bypass_cache=bypass_cache,
+        )
+
+    def generate_structured_multimodal(
+        self,
+        *,
+        stage: Stage,
+        prompt: str,
+        schema_cls: type[T],
+        images: list[tuple[str, bytes]] | None = None,
+        bypass_cache: bool = False,
+    ) -> dict[str, Any]:
         self._require_ready()
+        img_hashes = [hashlib.sha256(b).hexdigest()[:16] for _, b in (images or [])]
         cache_key = hashlib.sha256(
             json.dumps(
                 {
@@ -160,6 +195,7 @@ class GeminiProvider:
                     "model": self.settings.gemini_model,
                     "stage": stage,
                     "prompt": prompt,
+                    "images": img_hashes,
                     "schema": schema_cls.__name__,
                 },
                 sort_keys=True,
@@ -180,13 +216,12 @@ class GeminiProvider:
                     "output_tokens": 0,
                 }
 
-        raw_text, in_tok, out_tok = self._call_generate(prompt)
+        raw_text, in_tok, out_tok = self._call_generate(prompt, images=images)
         extracted = _extract_json_text(raw_text)
         try:
             parsed = json.loads(extracted)
             validated = schema_cls.model_validate(parsed)
         except (ValueError, ValidationError) as first_err:
-            # One bounded self-repair attempt
             repair_prompt = build_repair_prompt(stage, extracted, str(first_err))
             raw_repair, r_in, r_out = self._call_generate(repair_prompt, temperature=0.1)
             in_tok += r_in

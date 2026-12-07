@@ -1,7 +1,50 @@
-export type Motion = 'idle' | 'walk' | 'wave' | 'point' | 'talk' | 'think' | 'lie' | 'sit' | 'surprise' | 'look_up' | 'blink'
+export type Motion =
+  | 'idle' | 'walk' | 'wave' | 'point' | 'talk' | 'think' | 'lie' | 'sit' | 'surprise' | 'look_up' | 'blink'
+  | 'nod' | 'shake_head' | 'jump_cheer' | 'point_board' | 'think_pose' | 'shock_recoil' | 'bow_jp' | 'angry_stomp'
+export type CharacterEntrance = 'none' | 'slide_left' | 'slide_right' | 'pop_bounce' | 'drop_in' | 'zoom_in' | 'fade_rise' | 'walk_in'
+export type CharacterExit = 'none' | 'fade_out' | 'slide_left' | 'slide_right' | 'pop_out'
+export type CharacterAura = 'none' | 'sweat' | 'bulb' | 'sparkle' | 'anger' | 'question' | 'heart'
+export type CameraShot = 'auto' | 'wide' | 'medium' | 'closeup_left' | 'closeup_right' | 'kenburns_drift' | 'impact_punch' | 'spotlight_speaker'
 export type Emotion = 'neutral' | 'happy' | 'worried' | 'angry' | 'surprised' | 'thinking' | 'serious'
 export type Background = 'bedroom_night' | 'office' | 'whiteboard' | 'meeting' | 'train' | 'izakaya'
 export type Prop = 'bed' | 'alarm_clock' | 'thought_bubble' | 'laptop' | 'phone' | 'documents' | 'coffee' | 'brain' | 'bulb' | 'question' | 'arrow' | 'chart' | 'experiment'
+
+export type TemplateId =
+  | 'legacy_canvas'
+  | 'hook_impact'
+  | 'chapter_title'
+  | 'illustrated_story'
+  | 'dialogue_duo'
+  | 'comparison_ng_ok'
+  | 'bullet_reveal'
+  | 'big_stat_counter'
+  | 'manga_panels'
+  | 'quote_study'
+  | 'broll_cinematic'
+  | 'three_bar_chart'
+  | 'three_floating_cards'
+  | 'three_brain_network'
+  | 'three_data_globe'
+  | 'three_kinetic_stage'
+  | 'three_glb_showcase'
+  | 'custom_code_scene'
+
+export type CustomCodeMode = 'html' | 'three'
+
+export type TransitionType =
+  | 'cut'
+  | 'fade' | 'fadeblack' | 'fadewhite' | 'dissolve'
+  | 'smoothleft' | 'smoothright' | 'smoothup' | 'smoothdown'
+  | 'slideleft' | 'slideright'
+  | 'wipeleft' | 'wiperight' | 'wipeup' | 'wipedown'
+  | 'zoomin' | 'circleopen' | 'circlecrop' | 'radial' | 'diagtl' | 'pixelize' | 'hlslice'
+export type FxTag = 'shuchusen' | 'sparkle' | 'rain' | 'bokeh' | 'shake' | 'vignette'
+export type ReactionBadge = 'none' | 'bang' | 'question' | 'bulb' | 'sweat' | 'fire'
+export type SfxPreset = 'none' | 'pop' | 'whoosh' | 'chime' | 'impact' | 'buzzer' | 'sparkle'
+export type ThumbnailPreset = 'impact_yellow' | 'split_vs' | 'magazine_clean' | 'shock_red' | 'manga_pop'
+export type VisualSource = 'v2_template' | 'ai_image_motion' | 'ai_video' | 'stock_broll' | 'manual_clip'
+export type CameraMotionPreset = 'auto' | 'zoom_in' | 'zoom_out' | 'pan_left' | 'pan_right' | 'dolly_cinematic' | 'static'
+export type VideoFitMode = 'slow_fit' | 'pingpong' | 'loop' | 'trim'
 
 export interface Placement {
   id: string
@@ -10,16 +53,32 @@ export interface Placement {
   scale: number
 }
 
+export type RigId =
+  | 'stickman_v1'
+  | 'tachie_v1'
+  | 'anime_chibi'
+  | 'mascot_cat'
+  | 'business_flat'
+  | 'cyber_bot'
+  | 'custom_avatar'
+
 export interface Character extends Placement {
-  rig_id: 'stickman_v1' | 'tachie_v1'
+  rig_id: RigId
   motion: Motion
-  accessory: 'none' | 'tie' | 'glasses' | 'hair'
+  accessory: 'none' | 'tie' | 'glasses' | 'hair' | 'headphones' | 'hat' | 'ribbon' | 'bowtie'
   travel: number
   emotion?: Emotion
   sprite_asset_id?: string | null
+  blink_asset_id?: string | null
+  mouth_open_asset_id?: string | null
+  custom_character_id?: string | null
+  avatar_config?: Record<string, unknown> | null
   speaker_id?: string | null
   facing?: 'right' | 'left'
   label?: string | null
+  enter_motion?: CharacterEntrance
+  exit_motion?: CharacterExit
+  aura?: CharacterAura
 }
 
 export interface DialogueLine {
@@ -32,6 +91,9 @@ export interface DialogueLine {
   pause_ms?: number
   audio_asset_id?: string | null
   duration_ms?: number | null
+  voice_style_prompt?: string | null
+  speed?: number | null
+  pitch?: number | null
 }
 
 export interface SubtitleCue {
@@ -84,6 +146,30 @@ export interface Scene {
   subtitle_lines?: SubtitleCue[]
   audio_envelope?: number[]
   image_prompt?: string | null
+  template?: TemplateId
+  transition?: TransitionType
+  transition_ms?: number
+  fx?: FxTag[]
+  reaction_badge?: ReactionBadge
+  video_asset_id?: string | null
+  sfx_preset?: SfxPreset
+  template_data?: Record<string, unknown> | null
+  beats?: Record<string, unknown>[]
+  visual_source?: VisualSource
+  video_prompt?: string | null
+  camera_motion?: CameraMotionPreset
+  video_fit_mode?: VideoFitMode
+  reference_image_asset_id?: string | null
+  video_takes?: string[]
+  voice_style_prompt?: string | null
+  kinetic_telop?: boolean
+  keyword_highlights?: string[]
+  model_asset_id?: string | null
+  three_config?: Record<string, unknown> | null
+  custom_code_mode?: CustomCodeMode
+  custom_code?: string | null
+  camera_shot?: CameraShot
+  bgm_asset_id?: string | null
 }
 
 export interface Demo {
@@ -96,6 +182,10 @@ export interface Demo {
   bgm_asset_id?: string | null
   bgm_volume?: number
   burn_subtitles?: boolean
+  renderer_mode?: 'v1_canvas' | 'v2_template'
+  style_bible?: string
+  auto_sfx?: boolean
+  show_progress_bar?: boolean
 }
 
 export interface RenderRuntime {
@@ -109,7 +199,21 @@ export interface RenderRuntime {
   mouthAmplitude?: number
 }
 
+export interface V2StageRuntime {
+  assetUrls: Record<string, string>
+  aspect: '16:9' | '9:16'
+  palette: Palette
+  channelName: string
+  burnSubtitles: boolean
+  showProgressBar: boolean
+  sceneIndex: number
+  totalScenes: number
+  sceneTitles?: string[]
+  transparent?: boolean
+}
+
 export interface ThumbnailSpec {
+  preset?: ThumbnailPreset
   top_line: string
   main_line: string
   sub_line: string
